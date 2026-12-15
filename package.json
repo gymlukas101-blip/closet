@@ -1,0 +1,20 @@
+{
+  "name": "closet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Your clothes in one place: photograph an item, Claude writes the listing and prices it, post it to Depop, Grailed and Vinted, and see it sold everywhere.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/main.js",
+    "test": "node tests/closet.mjs",
+    "browser": "playwright install chromium"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "imapflow": "^1.7.8",
+    "mailparser": "^3.15.5",
+    "playwright": "^1.65.2",
+    "qrcode": "^1.5.4"
+  }
+}

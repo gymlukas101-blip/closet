@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Closet" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%91%95%3C/text%3E%3C/svg%3E" />
+  <title>Closet</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <!-- the frosted bar: appears as the large title scrolls away -->
+  <header id="bar" class="bar">
+    <span class="bar-back" aria-hidden="true"></span>
+    <b class="bar-title">Closet</b>
+    <button id="open-settings" class="bar-btn" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+  </header>
+
+  <main id="app" class="app">
+    <section class="hero">
+      <p class="eyebrow" id="today"></p>
+      <h1 class="large-title">Closet</h1>
+      <div id="stats" class="stats" aria-live="polite"></div>
+    </section>
+
+    <div id="alerts"></div>
+
+    <div class="controls">
+      <div id="filters" class="segmented" role="tablist" aria-label="Show"></div>
+      <label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="m13 13 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="q" type="search" placeholder="Search brand, size, serial…" autocomplete="off" aria-label="Search the closet" /></label>
+    </div>
+
+    <ul id="grid" class="grid" aria-label="Your clothes"></ul>
+    <div id="empty" class="empty" hidden></div>
+  </main>
+
+  <!-- the add button: camera or photo library -->
+  <div class="fab-wrap">
+    <button id="add" class="fab" aria-haspopup="menu" aria-expanded="false"><span class="fab-plus" aria-hidden="true"></span><span>Add item</span></button>
+    <div id="add-menu" class="add-menu" role="menu" hidden>
+      <label class="add-opt" role="menuitem" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Take photo
+        <input id="cam" type="file" accept="image/*" capture="environment" multiple hidden /></label>
+      <label class="add-opt" role="menuitem" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m4 16 5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>Choose photos
+        <input id="lib" type="file" accept="image/*" multiple hidden /></label>
+    </div>
+  </div>
+  <div id="drop" class="drop" hidden><div>Drop photos to add an item</div></div>
+
+  <div id="scrim" class="scrim" hidden></div>
+  <section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+    <div class="grabber" aria-hidden="true"></div>
+    <div id="sheet-body" class="sheet-body"></div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="print" class="print-only"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

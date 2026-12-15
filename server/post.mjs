@@ -1,0 +1,197 @@
+// 👕 Closet posting helper: node server/post.mjs <job.json>      (started by server/closet.js, one at a time)
+//                          node server/post.mjs --signin <platform> (the site's Settings › Sign in)
+//                          node server/post.mjs --calibrate <platform>
+//
+// Works in a real Chrome window with the Closet's own profile for that marketplace (in the Closet's own folder, see
+// server/paths.js), which you signed in to yourself with --signin. Your password goes only to the marketplace.
+//
+// A job: { platform, mode: "assist" | "auto" | "open", listing (web/logic.js listingFor), photos: [file paths],
+//          url (mode "open": a listing to show you, e.g. to take it down), headless?, profile?, base?, listingRe? (tests) }
+//   assist: opens the sell form, uploads the photos, fills what it can find, then waits for YOU to check it and press
+//           Post. When the page turns into a listing, the link is sent back. (The default.)
+//   auto:   the same, then presses Post itself, but only when every field was found; otherwise it falls back to assist.
+//   open:   opens a page (your listing) and waits for you to close the window.
+// Prints one JSON line per step: { state: posting|review|live|needs|error|closed, msg, url?, filled?, missed? }.
+// Never types a password, never solves a check, never messages anyone. A sign-in page or a security check → "needs".
+import { browserDir } from "./paths.js";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SEL = JSON.parse(fs.readFileSync(path.join(HERE, "selectors.json"), "utf8"));
+export const profileDir = (platform) => path.join(browserDir(platform), "profile");
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// one locator spec from selectors.json → a Playwright locator
+export function locate(page, spec) {
+  const i = spec.indexOf(":"), kind = spec.slice(0, i), rest = spec.slice(i + 1);
+  if (kind === "label") return page.getByLabel(new RegExp(rest, "i"));
+  if (kind === "placeholder") return page.getByPlaceholder(new RegExp(rest, "i"));
+  if (kind === "css") return page.locator(rest);
+  if (kind === "role") { const j = rest.indexOf(":"); return page.getByRole(rest.slice(0, j), { name: new RegExp(rest.slice(j + 1), "i") }); }
+  throw new Error("bad selector " + spec);
+}
+async function firstVisible(page, specs) {
+  for (const s of specs || []) {
+    try { const l = locate(page, s); const n = await l.count(); for (let k = 0; k < Math.min(n, 4); k++) if (await l.nth(k).isVisible()) return l.nth(k); } catch {}
+  }
+  return null;
+}
+
+// fill one field: text boxes get typed into; a dropdown gets its option picked; a search box (brand) gets typed, then the
+// first suggestion that matches is picked
+async function fillField(page, el, value) {
+  const tag = await el.evaluate((n) => n.tagName.toLowerCase()).catch(() => "");
+  const role = await el.getAttribute("role").catch(() => null);
+  if (tag === "select") {
+    const opts = await el.locator("option").allTextContents();
+    const pick = opts.find((o) => o.trim().toLowerCase() === String(value).toLowerCase()) || opts.find((o) => o.toLowerCase().includes(String(value).toLowerCase()));
+    if (!pick) return false;
+    await el.selectOption({ label: pick }); return true;
+  }
+  if (role === "combobox" || role === "button" || tag === "button") {
+    await el.click();
+    const opt = page.getByRole("option", { name: new RegExp("^\\s*" + escapeRe(value) + "\\b", "i") }).first();
+    if (await opt.isVisible().catch(() => false)) { await opt.click(); return true; }
+    await page.keyboard.press("Escape").catch(() => {});
+    return false;
+  }
+  await el.click();
+  await el.fill(String(value));
+  // a suggestion list (brand / designer search): pick an exact match if one shows
+  await sleep(700);
+  const sug = page.getByRole("option", { name: new RegExp("^\\s*" + escapeRe(value) + "\\s*$", "i") }).first();
+  if (await sug.isVisible().catch(() => false)) await sug.click().catch(() => {});
+  return true;
+}
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+async function launch(platform, o = {}) {
+  const { chromium } = await import("playwright");
+  const dir = o.profile || profileDir(platform);
+  fs.mkdirSync(dir, { recursive: true });
+  const opts = { headless: !!o.headless, viewport: o.headless ? { width: 1280, height: 900 } : null, chromiumSandbox: process.env.CLOSET_NO_SANDBOX !== "1", args: o.headless ? [] : ["--start-maximized"] };
+  // CLOSET_BROWSER: a Chromium to use instead (a computer whose Playwright browsers sit somewhere else).
+  // CLOSET_NO_SANDBOX=1: tests in a cloud container that runs as root only; a real run keeps Chromium's sandbox.
+  if (process.env.CLOSET_BROWSER) return await chromium.launchPersistentContext(dir, { ...opts, executablePath: process.env.CLOSET_BROWSER });
+  try { return await chromium.launchPersistentContext(dir, { ...opts, channel: o.headless ? undefined : "chrome" }); }
+  catch { return await chromium.launchPersistentContext(dir, opts); } // no Chrome installed: Playwright's own Chromium
+}
+
+export async function runJob(job) {
+  const P = SEL[job.platform];
+  if (!P) return say({ state: "error", msg: "Unknown marketplace." });
+  const sell = job.base ? job.base + new URL(P.sell).pathname : P.sell;
+  const ctx = await launch(job.platform, job);
+  let closed = false; ctx.on("close", () => { closed = true; });
+  const page = ctx.pages()[0] || await ctx.newPage();
+  const listingRe = new RegExp(job.listingRe || P.listing); // listingRe: tests only (a stand-in page)
+  const isListing = (u) => listingRe.test(u);
+  const finish = async (o) => { say(o); if (!closed && job.headless) await ctx.close().catch(() => {}); };
+  try {
+    if (job.mode === "open") {
+      await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+      say({ state: "review", msg: "Opened. Close the window when you're done." });
+      await waitClosed(ctx, () => closed, job.headless ? 1000 : 30 * 60_000);
+      return say({ state: "closed", msg: "" });
+    }
+    say({ state: "posting", msg: "Opening the sell page…" });
+    await page.goto(sell, { waitUntil: "domcontentloaded", timeout: 45000 });
+    await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+    if (new RegExp(P.signedOut, "i").test(page.url()) || await page.locator("input[type=password]").first().isVisible().catch(() => false)) {
+      await ctx.close().catch(() => {});
+      return say({ state: "needs", msg: `Not signed in to ${cap(job.platform)}. Press Sign in on the Closet's settings first.` });
+    }
+    if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false)) {
+      return finish({ state: "needs", msg: "The site wants a security check. Solve it in the window, then post again." });
+    }
+    const filled = [], missed = [];
+    // photos first (most forms unlock the rest after an upload); hidden file inputs still take files
+    const file = page.locator("input[type=file]").first();
+    if (job.photos?.length && await file.count()) {
+      try { await file.setInputFiles(job.photos.filter((p) => fs.existsSync(p))); filled.push("photos"); await sleep(2500); }
+      catch { missed.push("photos"); }
+    } else if (job.photos?.length) missed.push("photos");
+    const L = job.listing;
+    const want = { title: L.title, description: L.description, price: String(L.price), brand: L.brand, size: L.size, condition: L.condition, category: L.subcategory || L.category, color: L.color };
+    for (const [k, specs] of Object.entries(P.fields)) {
+      const v = want[k];
+      if (!v) continue;
+      const el = await firstVisible(page, specs);
+      if (!el) { missed.push(k); continue; }
+      try { (await fillField(page, el, v)) ? filled.push(k) : missed.push(k); } catch { missed.push(k); }
+      await sleep(250 + Math.random() * 350); // human pace
+    }
+    const must = ["photos", "description", "price"].concat(job.platform === "depop" ? [] : ["title"]);
+    const blocking = missed.filter((m) => must.includes(m) || ["brand", "size", "category", "condition"].includes(m));
+    let pressed = false;
+    if (job.mode === "auto" && !blocking.length) {
+      const btn = await firstVisible(page, P.submit);
+      if (btn) { await sleep(1200); await btn.click().catch(() => {}); pressed = true; say({ state: "posting", msg: "Pressed Post…", filled, missed }); }
+    }
+    if (!pressed) say({ state: "review", msg: missed.length ? `Filled ${filled.length}. Fill in yourself: ${missed.join(", ")}. Then press Post.` : "Everything is filled in. Check it and press Post.", filled, missed });
+    // wait for the page to become a listing (you pressed Post, or we did), or for the window to close
+    const until = Date.now() + (job.headless ? 20_000 : 30 * 60_000);
+    while (!closed && Date.now() < until) {
+      for (const pg of ctx.pages()) if (isListing(pg.url())) return finish({ state: "live", msg: "Listed.", url: pg.url().split(/[?#]/)[0], filled, missed });
+      await sleep(1000);
+    }
+    return finish(closed ? { state: "closed", msg: "The window was closed before the listing went up." } : { state: "error", msg: "Timed out waiting for Post." });
+  } catch (e) {
+    return finish({ state: "error", msg: String(e.message || e).split("\n")[0].slice(0, 200) });
+  }
+}
+async function waitClosed(ctx, isClosed, max) { const until = Date.now() + max; while (!isClosed() && Date.now() < until) await sleep(1000); if (!isClosed()) await ctx.close().catch(() => {}); }
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+// sign in yourself; the Closet keeps only the browser profile (like any browser remembers a sign-in)
+async function signIn(platform) {
+  const P = SEL[platform];
+  if (!P) { console.log("Unknown marketplace. Use depop, grailed or vinted."); return; }
+  console.log(`\nCloset: sign in to ${cap(platform)}\nA Chrome window opens. Sign in there yourself (your password goes only to ${cap(platform)}).\nWhen you see the sell page, close the window.\n`);
+  const ctx = await launch(platform);
+  const page = ctx.pages()[0] || await ctx.newPage();
+  await page.goto(P.sell, { waitUntil: "domcontentloaded" }).catch(() => {});
+  let seen = false;
+  const t = setInterval(async () => { try { if (!new RegExp(P.signedOut, "i").test(page.url()) && !(await page.locator("input[type=password]").count())) seen = true; } catch {} }, 3000);
+  await new Promise((ok) => ctx.on("close", ok));
+  clearInterval(t);
+  const dir = path.dirname(profileDir(platform));
+  if (seen) fs.writeFileSync(path.join(dir, "account.json"), JSON.stringify({ signedInAt: new Date().toISOString() }));
+  say({ state: seen ? "signed-in" : "needs", msg: seen ? "Signed in." : "It doesn't look like the sign-in finished." });
+}
+
+// what the sell form looks like to the helper: every input's label, placeholder and name, and a screenshot
+async function calibrate(platform) {
+  const ctx = await launch(platform);
+  const page = ctx.pages()[0] || await ctx.newPage();
+  await page.goto(SEL[platform].sell, { waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+  const dump = await page.evaluate(() => [...document.querySelectorAll("input,textarea,select,[role=combobox],button")].slice(0, 200).map((n) => ({
+    tag: n.tagName.toLowerCase(), type: n.type || "", name: n.name || "", id: n.id || "", role: n.getAttribute("role") || "",
+    placeholder: n.placeholder || "", aria: n.getAttribute("aria-label") || "", label: n.labels?.[0]?.innerText?.slice(0, 60) || "", text: n.tagName === "BUTTON" ? n.innerText.slice(0, 40) : "",
+  })));
+  const dir = path.join(path.dirname(profileDir(platform)), "calibrate");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "form.json"), JSON.stringify({ url: page.url(), at: new Date().toISOString(), fields: dump }, null, 2));
+  await page.screenshot({ path: path.join(dir, "form.png"), fullPage: true }).catch(() => {});
+  console.log("Saved " + dir);
+  await ctx.close();
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [a, b] = process.argv.slice(2);
+  try {
+    if (a === "--signin") await signIn(b);
+    else if (a === "--calibrate") await calibrate(b);
+    else if (a) await runJob(JSON.parse(fs.readFileSync(a, "utf8")));
+    else console.log("usage: node server/post.mjs <job.json> | --signin <platform> | --calibrate <platform>");
+  } catch (e) {
+    // always end with a line the Closet understands, never a bare crash
+    const noBrowser = /Executable doesn't exist/i.test(String(e?.message));
+    say({ state: "error", msg: noBrowser ? "No browser for posting yet. In the Closet folder run: npx playwright install chromium" : "The helper stopped: " + String(e?.message || e).split("\n")[0].slice(0, 200) });
+    process.exitCode = 1;
+  }
+}

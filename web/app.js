@@ -1,0 +1,548 @@
+// 👕 Closet site. Talks to server/closet.js; shared rules in web/logic.js.
+// Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
+import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, FEES,
+  netOf, readyCheck, listingFor, orderedPhotos, matches } from "./logic.js";
+
+const $ = (s, r = document) => r.querySelector(s);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function h(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "class") n.className = v;
+    else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
+    else if (k === "html") n.innerHTML = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(9)) if (k != null && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+}
+const usd = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const ago = (iso) => { if (!iso) return ""; const s = (Date.now() - Date.parse(iso)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return Math.round(s / 3600) + " h ago"; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+const photoUrl = (p, kind = "auto") => { if (!p) return ""; const v = p.v ? `?v=${p.v}` : ""; if (kind === "raw" || (kind === "auto" && p.cut !== true)) return `/api/closet/photo/${p.id}.jpg`; return `/api/closet/photo/${p.id}-cut.png${v}`; };
+
+async function api(method, url, body, type = "application/json") {
+  const r = await fetch(url, { method, headers: body !== undefined ? { "content-type": type } : {}, body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (!r.ok || j.ok === false) throw new Error(j.error || j.msg || `Something went wrong (${r.status}).`);
+  return j;
+}
+
+// ------------------------------------------------------------------ state
+let S = { items: [], settings: {}, totals: {}, info: { platforms: {} }, unmatched: [] };
+let connect = {}; // GET /api/settings: which keys are set
+let phone = null; // GET /api/phone: the phone link (on this computer only)
+const ui = { filter: "all", q: "", open: null, sheet: null, prevPlat: new Map(), firstPaint: true };
+const live = { es: null };
+function connectLive() {
+  live.es?.close();
+  const es = new EventSource("/api/closet/events");
+  live.es = es;
+  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); });
+  es.onerror = () => { /* the browser reconnects by itself (retry: 2000) */ };
+}
+async function loadConnect() {
+  try { connect = await (await fetch("/api/settings")).json(); } catch { connect = {}; }
+  try { phone = await (await fetch("/api/phone")).json(); } catch { phone = null; }
+  if (ui.sheet === "settings") renderSettings();
+}
+const qrSvg = async (link) => { try { const r = await fetch("/api/qr?u=" + encodeURIComponent(link)); return r.ok ? await r.text() : ""; } catch { return ""; } };
+
+// toasts for things that happened on their own (a listing went live, a sale e-mail came in)
+function announce(prev, next) {
+  if (!prev.items.length && ui.firstPaint) return;
+  const old = new Map(prev.items.map((i) => [i.id, i]));
+  for (const it of next.items) {
+    const o = old.get(it.id); if (!o) continue;
+    if (o.status !== "sold" && it.status === "sold") toast(`Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"} · ${it.title || it.serial}`, "ok", "💸");
+    for (const p of PLATFORMS) if (o.platforms[p].state !== "live" && it.platforms[p].state === "live") toast(`Live on ${PLATFORM[p].name}`, "ok", "✓");
+    if (o.ai?.state === "working" && it.ai?.state === "done") toast("Filled in by Claude", "ok", "✦");
+  }
+}
+
+// ------------------------------------------------------------------ page
+const FILTERS = [["all", "All"], ["draft", "Drafts"], ["ready", "Ready"], ["listed", "Listed"], ["sold", "Sold"], ["needs", "Needs you"]];
+function render() {
+  renderStats(); renderFilters(); renderAlerts(); renderGrid();
+  if (ui.sheet === "item") patchItem(); else if (ui.sheet === "settings") renderSettings(); else if (ui.sheet === "kit") renderKit();
+  ui.firstPaint = false;
+}
+function renderStats() {
+  const t = S.totals || {};
+  const cells = [["Items", t.all ?? 0, `${t.listed ?? 0} listed`], ["Listed value", usd(t.listedValue), "at your prices"], ["Sold this month", usd(t.month), `${t.sold ?? 0} sold in all`], ["Profit", usd(t.profit), "after fees and cost", t.profit > 0]];
+  const box = $("#stats");
+  if (box.children.length !== cells.length) box.replaceChildren(...cells.map(([k], i) => h("div", { class: "stat", style: `--i:${i}` }, h("small", null, k), h("b", null, ""), h("i", null, ""))));
+  cells.forEach(([, v, sub, good], i) => {
+    const c = box.children[i]; c.classList.toggle("good", !!good);
+    countTo(c.querySelector("b"), v); c.querySelector("i").textContent = sub;
+  });
+}
+function countTo(el, v) {
+  const s = String(v), m = s.match(/^(\$?)([\d,]+)(.*)$/);
+  if (!m || reduced || el.textContent === s) { el.textContent = s; return; }
+  const from = Number(String(el.dataset.n || 0)), to = Number(m[2].replace(/,/g, "")), t0 = performance.now();
+  el.dataset.n = to;
+  const step = (t) => { const k = Math.min(1, (t - t0) / 900), e = 1 - Math.pow(1 - k, 4); el.textContent = m[1] + Math.round(from + (to - from) * e).toLocaleString("en-US") + m[3]; if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function counts() {
+  const c = { all: S.items.length }; for (const [f] of FILTERS.slice(1)) c[f] = S.items.filter((it) => matches(it, "", f)).length; return c;
+}
+function renderFilters() {
+  const box = $("#filters"), c = counts();
+  if (!box.querySelector(".seg-pill")) {
+    box.replaceChildren(h("span", { class: "seg-pill", "aria-hidden": "true" }), ...FILTERS.map(([f, label]) => h("button", { class: "seg", role: "tab", "data-f": f, onclick: () => setFilter(f) }, label, h("span", { class: "n" }, ""))));
+  }
+  for (const b of box.querySelectorAll(".seg")) {
+    const f = b.dataset.f; b.setAttribute("aria-selected", String(f === ui.filter));
+    b.querySelector(".n").textContent = c[f] ? c[f] : "";
+    b.hidden = f === "needs" && !c.needs && ui.filter !== "needs";
+  }
+  requestAnimationFrame(movePill);
+}
+function movePill() {
+  const box = $("#filters"), on = box.querySelector('.seg[aria-selected="true"]'), pill = box.querySelector(".seg-pill");
+  if (!on || !pill) return;
+  pill.style.width = on.offsetWidth + "px"; pill.style.transform = `translateX(${on.offsetLeft - 2}px)`;
+}
+function setFilter(f) {
+  if (f === ui.filter) return;
+  ui.filter = f;
+  const go = () => { renderFilters(); renderGrid(true); };
+  document.startViewTransition && !reduced ? document.startViewTransition(go) : go();
+}
+function renderAlerts() {
+  const box = $("#alerts"), out = [];
+  const needs = S.items.filter((it) => matches(it, "", "needs"));
+  if (needs.length) out.push(h("div", { class: "alert" }, h("span", { class: "dot" }), h("p", null, `${needs.length} item${needs.length === 1 ? "" : "s"} need${needs.length === 1 ? "s" : ""} you`, h("small", null, "A listing to post, check or take down.")), h("button", { class: "small-btn", onclick: () => setFilter("needs") }, "Show")));
+  for (const u of S.unmatched || []) {
+    const pick = h("select", { "aria-label": "Which item sold" }, h("option", { value: "" }, "Which item?"), ...S.items.filter((i) => i.status !== "sold").map((i) => h("option", { value: i.id, selected: u.candidates?.[0] === i.id }, `${i.serial} · ${i.title || "Untitled"}`)));
+    out.push(h("div", { class: "alert bad" }, h("span", { class: "dot" }), h("p", null, `A ${PLATFORM[u.where]?.name} sale e-mail${u.price ? ` (${usd(u.price, 2)})` : ""} I couldn't match`, h("small", null, u.subject)), pick,
+      h("button", { class: "small-btn fill", onclick: async () => { if (!pick.value) return toast("Pick the item that sold", "bad"); await run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { itemId: pick.value })); } }, "Sold"),
+      h("button", { class: "small-btn", title: "Not a sale", onclick: () => run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { dismiss: true })) }, "✕")));
+  }
+  box.replaceChildren(...out);
+}
+
+const cards = new Map(); // id → li
+function renderGrid(reflow = false) {
+  const grid = $("#grid"), list = S.items.filter((it) => matches(it, ui.q, ui.filter));
+  const keep = new Set(list.map((i) => i.id));
+  for (const [id, li] of cards) if (!keep.has(id)) { li.remove(); cards.delete(id); }
+  list.forEach((it, i) => {
+    let li = cards.get(it.id);
+    const sig = JSON.stringify([it.title, it.brand, it.price, it.status, it.cover, it.photos.map((p) => [p.id, p.cut, p.v]), it.ai?.state, PLATFORMS.map((p) => it.platforms[p].state), it.sold?.price]);
+    if (!li) { li = h("li", { class: "card", style: `--i:${reflow || ui.firstPaint ? i : 0}` }); cards.set(it.id, li); li._sig = ""; }
+    if (li._sig !== sig) { li.replaceChildren(card(it)); li._sig = sig; }
+    li.style.viewTransitionName = "c-" + it.id;
+    if (grid.children[i] !== li) grid.insertBefore(li, grid.children[i] || null);
+  });
+  const empty = $("#empty");
+  empty.hidden = list.length > 0;
+  if (!list.length) empty.replaceChildren(...(S.items.length ? [h("h2", null, "Nothing here"), h("p", null, ui.q ? `No match for “${ui.q}”.` : "No items in this view.")]
+    : [h("span", { class: "big" }, "👕"), h("h2", null, "Your closet is empty"), h("p", null, "Tap Add item and take a photo. Background, title, brand, origin and a price come in by themselves.")]));
+}
+function card(it) {
+  const cover = orderedPhotos(it)[0];
+  const working = it.ai?.state === "working" || it.photos.some((p) => p.cut === "working");
+  const badge = it.status === "sold" ? h("span", { class: "badge sold" }, "Sold") : working ? h("span", { class: "badge work" }, it.ai?.state === "working" ? "Filling in" : "Cutting out")
+    : it.status === "draft" ? h("span", { class: "badge" }, "Draft") : null;
+  const btn = h("button", { "aria-label": `${it.title || "Untitled"}, ${it.serial}`, onclick: () => openItem(it.id) },
+    h("div", { class: "ph" }, cover ? h("img", { src: photoUrl(cover), class: cover.cut === true ? "" : "raw", alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "ghost" }, "👕"), badge),
+    h("div", { class: "meta" }, h("small", null, it.brand || it.serial), h("b", null, it.title || "Untitled"),
+      h("div", { class: "row" }, h("span", { class: "price" }, it.status === "sold" ? usd(it.sold?.price) : usd(it.price)),
+        h("span", { class: "pdots" }, PLATFORMS.map((p) => { const s = it.platforms[p].state; return h("i", { class: "pdot " + (s === "live" ? "on" : s === "sold" ? "sold" : ["review", "needs", "error", "delist"].includes(s) ? "warn" : ""), style: `--c:${PLATFORM[p].color}`, title: `${PLATFORM[p].name}: ${PSTATE_LABEL[s]}` }, PLATFORM[p].name[0]); })))));
+  if (!reduced && matchMedia("(hover: hover)").matches) {
+    btn.addEventListener("pointermove", (e) => { const r = btn.getBoundingClientRect(), ph = btn.querySelector(".ph"); ph.style.setProperty("--ry", ((e.clientX - r.left) / r.width - .5) * 7 + "deg"); ph.style.setProperty("--rx", (.5 - (e.clientY - r.top) / r.height) * 7 + "deg"); });
+    btn.addEventListener("pointerleave", () => { const ph = btn.querySelector(".ph"); ph.style.setProperty("--rx", "0deg"); ph.style.setProperty("--ry", "0deg"); });
+  }
+  return btn;
+}
+
+// ------------------------------------------------------------------ adding
+const addBtn = $("#add"), menu = $("#add-menu");
+addBtn.onclick = () => { const open = menu.hidden; menu.hidden = !open; addBtn.setAttribute("aria-expanded", String(open)); };
+document.addEventListener("pointerdown", (e) => { if (!menu.hidden && !e.target.closest(".fab-wrap")) { menu.hidden = true; addBtn.setAttribute("aria-expanded", "false"); } });
+for (const opt of menu.querySelectorAll(".add-opt")) opt.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); opt.querySelector("input").click(); } });
+for (const inp of [$("#cam"), $("#lib")]) inp.addEventListener("change", () => { const f = [...inp.files]; inp.value = ""; menu.hidden = true; addBtn.setAttribute("aria-expanded", "false"); if (f.length) addItem(f); });
+
+// a phone photo: drawn onto a canvas (the browser applies the EXIF rotation; HEIC becomes JPEG) at most 2048 px
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error("That file isn't a photo this browser can open.")); i.src = url; });
+    const k = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise((ok) => c.toBlob(ok, "image/jpeg", .88));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function upload(id, files) {
+  for (const f of files) {
+    try { await api("POST", `/api/closet/items/${id}/photos`, await shrink(f), "image/jpeg"); }
+    catch (e) { toast(e.message, "bad"); }
+  }
+}
+async function addItem(files) {
+  try {
+    const { item } = await api("POST", "/api/closet/items", {});
+    // the live update can come after this answer: add the item now so its sheet has something to show
+    if (!S.items.some((x) => x.id === item.id)) S = { ...S, items: [...S.items, item] };
+    openItem(item.id);
+    await upload(item.id, files.slice(0, 12));
+    if (S.settings.autoFill !== false) await api("POST", `/api/closet/items/${item.id}/fill`, {}).catch((e) => toast(e.message, "bad"));
+  } catch (e) { toast(e.message, "bad"); }
+}
+// drag photos onto the page (computer)
+let dragN = 0;
+addEventListener("dragenter", (e) => { if (e.dataTransfer?.types?.includes("Files")) { dragN++; $("#drop").hidden = false; } });
+addEventListener("dragleave", () => { if (--dragN <= 0) { dragN = 0; $("#drop").hidden = true; } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); dragN = 0; $("#drop").hidden = true; const f = [...(e.dataTransfer?.files || [])].filter((x) => x.type.startsWith("image/")); if (!f.length) return; if (ui.sheet === "item" && ui.open) upload(ui.open, f); else addItem(f); });
+
+// ------------------------------------------------------------------ sheet
+const sheet = $("#sheet"), scrim = $("#scrim"), body = $("#sheet-body");
+let opener = null;
+function showSheet(kind) {
+  if (sheet.hidden) { opener = document.activeElement; sheet.hidden = false; scrim.hidden = false; sheet.classList.remove("out"); scrim.classList.remove("out"); document.body.style.overflow = "hidden"; }
+  if (ui.sheet !== kind) { body.scrollTop = 0; sheet.scrollTop = 0; } // a new view starts at its top (the scroller is shared)
+  ui.sheet = kind;
+  setTimeout(() => (body.querySelector(".sh-head .txt-btn.r") || body.querySelector(".sh-head .txt-btn:not(.danger)") || sheet).focus?.({ preventScroll: true }), 50);
+}
+function closeSheet() {
+  if (sheet.hidden) return;
+  ui.sheet = null; ui.open = null;
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  const done = () => { sheet.hidden = true; scrim.hidden = true; body.replaceChildren(); document.body.style.overflow = ""; sheet.style.transform = ""; opener?.focus?.({ preventScroll: true }); };
+  if (reduced) return done();
+  sheet.classList.add("out"); scrim.classList.add("out");
+  setTimeout(done, 340);
+}
+scrim.onclick = closeSheet;
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !sheet.hidden) { e.preventDefault(); closeSheet(); } });
+// pull the sheet down to close it (phones)
+(() => {
+  let y0 = null, dy = 0;
+  sheet.addEventListener("pointerdown", (e) => { if (innerWidth >= 820 || !e.target.closest(".grabber, .sh-head") || e.target.closest("button")) return; y0 = e.clientY; dy = 0; sheet.classList.add("dragging"); sheet.setPointerCapture(e.pointerId); });
+  sheet.addEventListener("pointermove", (e) => { if (y0 == null) return; dy = Math.max(0, e.clientY - y0); sheet.style.transform = `translateY(${dy}px)`; scrim.style.opacity = String(1 - Math.min(1, dy / 400)); });
+  const end = () => { if (y0 == null) return; y0 = null; sheet.classList.remove("dragging"); scrim.style.opacity = ""; if (dy > 120) closeSheet(); else { sheet.style.transition = "transform .45s var(--spring)"; sheet.style.transform = ""; setTimeout(() => (sheet.style.transition = ""), 460); } };
+  sheet.addEventListener("pointerup", end); sheet.addEventListener("pointercancel", end);
+})();
+const head = (title, left, right) => h("div", { class: "sh-head" }, left || h("span", { style: "min-width:64px" }), h("h2", { id: "sheet-title" }, title), right || h("button", { class: "txt-btn b r", onclick: closeSheet }, "Done"));
+
+// ------------------------------------------------------------------ the item
+const item = () => S.items.find((i) => i.id === ui.open);
+function openItem(id) {
+  ui.open = id; ui.slide = 0;
+  if (location.hash !== `#item/${id}`) history.replaceState(null, "", `#item/${id}`);
+  body.replaceChildren(); showSheet("item"); buildItem();
+}
+let built = null; // the item sheet's parts: { gallery, ai, fields, price, plats, log }
+function buildItem() {
+  const it = item(); if (!it) return closeSheet();
+  const parts = {
+    gallery: h("div"), thumbs: h("div", { class: "thumbs" }), serial: h("div"), ai: h("div"), fields: h("div"), price: h("div"), plats: h("div"), actions: h("div"), log: h("div"),
+  };
+  built = { id: it.id, parts, sig: {} };
+  body.replaceChildren(
+    head(it.serial, h("button", { class: "txt-btn danger", onclick: () => removeItem(it.id) }, "Delete")),
+    h("div", { class: "detail" },
+      h("div", { class: "detail-left" }, parts.gallery, parts.thumbs, parts.serial),
+      h("div", null, parts.ai, parts.fields, parts.price, h("p", { class: "group-t" }, "Marketplaces"), parts.plats, parts.actions, h("p", { class: "group-t" }, "History"), parts.log)));
+  buildFields(it, parts.fields);
+  patchItem(true);
+}
+function changedPart(name, v) { const s = JSON.stringify(v); if (built.sig[name] === s) return false; built.sig[name] = s; return true; }
+function patchItem(first = false) {
+  const it = item();
+  if (!it) { closeSheet(); return; }
+  if (!built || built.id !== it.id) return buildItem();
+  const P = built.parts;
+  if (changedPart("gallery", it.photos.map((p) => [p.id, p.cut, p.v]).concat(it.cover))) renderGallery(it, P);
+  if (changedPart("serial", [it.serial, it.title])) renderSerial(it, P.serial);
+  if (changedPart("ai", [it.ai, it.photos.length])) renderAI(it, P.ai);
+  patchFields(it, first);
+  if (changedPart("price", [it.price, it.estimate, it.cost, it.status, it.sold])) renderPrice(it, P.price);
+  if (changedPart("plats", [it.platforms, it.status, S.info.platforms, S.info.windows, readyCheck(it).ok])) renderPlats(it, P.plats, P.actions);
+  if (changedPart("log", it.log.length)) P.log.replaceChildren(h("ul", { class: "group log" }, it.log.slice(-8).reverse().map((l) => h("li", null, h("span", null, l.what), h("time", { datetime: l.at }, ago(l.at))))));
+}
+
+function renderGallery(it, P) {
+  const ph = orderedPhotos(it);
+  const slides = h("div", { class: "slides" }, ph.length ? ph.map((p) => {
+    const raw = h("img", { class: "rawimg" + (p.cut === true ? " hidden" : ""), src: photoUrl(p, "raw"), alt: "" });
+    const s = h("div", { class: "slide" + (p.cut === "working" ? " cutting" : "") }, raw);
+    if (p.cut === true) {
+      const cut = h("img", { class: "cutimg hidden", src: photoUrl(p, "cut"), alt: it.title || "Item photo" });
+      cut.onload = () => requestAnimationFrame(() => cut.classList.remove("hidden"));
+      s.append(cut);
+    }
+    return s;
+  }) : h("div", { class: "slide" }, h("span", { class: "ghost", style: "position:absolute;inset:0;display:grid;place-items:center;font-size:60px;color:var(--label3)" }, "👕")));
+  const dots = h("div", { class: "gal-dots" }, ph.length > 1 ? ph.map((_, i) => h("i", { class: i === (ui.slide || 0) ? "on" : "" })) : null);
+  slides.addEventListener("scroll", () => { const i = Math.round(slides.scrollLeft / slides.clientWidth); if (i !== ui.slide) { ui.slide = i; [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i)); [...P.thumbs.children].forEach((t, k) => t.classList.toggle("on", k === i)); } }, { passive: true });
+  const cur = () => ph[ui.slide || 0];
+  const tools = h("div", { class: "gal-tools" },
+    cur() ? h("button", { class: "chip-btn", title: "Show the photo as taken / cut out", onclick: () => { const s = slides.children[ui.slide || 0]; const r = s.querySelector(".rawimg"), c = s.querySelector(".cutimg"); if (!c) return; c.classList.toggle("hidden"); r.classList.toggle("hidden"); } }, "Original") : null,
+    cur() && cur().cut === false ? h("button", { class: "chip-btn", title: cur().cutMsg || "", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/photos/${cur().id}/cut`, {})) }, "Cut out again") : null);
+  P.gallery.replaceChildren(h("div", { class: "gallery" }, slides, dots, tools));
+  requestAnimationFrame(() => { slides.scrollLeft = (ui.slide || 0) * slides.clientWidth; });
+  const addIn = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: (e) => { const f = [...e.target.files]; e.target.value = ""; upload(it.id, f); } });
+  P.thumbs.replaceChildren(...ph.map((p, i) => h("div", { class: "thumb" + (i === (ui.slide || 0) ? " on" : "") },
+    h("img", { src: photoUrl(p), alt: "", onclick: () => { ui.slide = i; slides.scrollTo({ left: i * slides.clientWidth, behavior: reduced ? "auto" : "smooth" }); } }),
+    h("button", { class: "x", title: "Remove photo", "aria-label": "Remove photo", onclick: () => run(() => api("DELETE", `/api/closet/items/${it.id}/photos/${p.id}`, undefined)) }, "×"))),
+    h("label", { class: "thumb add", title: "Add photos (labels and tags help)" }, "+", addIn));
+}
+async function renderSerial(it, box) {
+  const link = `${location.origin}/#item/${it.id}`;
+  const svg = await qrSvg(link);
+  box.replaceChildren(h("div", { class: "serial" }, h("div", { class: "qr", html: svg }), h("div", null, h("b", null, it.serial), h("small", null, "Serial number · scan to open")),
+    h("button", { class: "txt-btn", onclick: () => printLabel(it, svg) }, "Print label")));
+}
+function printLabel(it, svg) {
+  $("#print").replaceChildren(h("div", { class: "label" }, h("div", { html: svg }), h("div", null, h("b", null, it.serial), h("small", null, [it.brand, it.size].filter(Boolean).join(" · ")), h("small", null, it.title))));
+  window.print();
+}
+const AI_STEPS = ["Reading the labels…", "Finding the brand and size…", "Looking up sold listings…", "Comparing prices…", "Writing the description…"];
+let aiTimer = null;
+function renderAI(it, box) {
+  clearInterval(aiTimer);
+  const a = it.ai || {};
+  if (a.state === "working") {
+    const small = h("small", null, AI_STEPS[0]); let k = 0;
+    aiTimer = setInterval(() => { k = (k + 1) % AI_STEPS.length; small.style.opacity = "0"; setTimeout(() => { small.textContent = AI_STEPS[k]; small.style.opacity = "1"; }, 250); }, 2600);
+    box.replaceChildren(h("div", { class: "ai" }, h("span", { class: "orb" }), h("p", null, "Claude is filling this in", small)));
+  } else if (a.state === "error") box.replaceChildren(h("div", { class: "ai err" }, h("p", null, "Couldn't fill this in", h("small", null, a.msg)), h("button", { class: "small-btn", onclick: () => fillNow(it.id) }, "Try again")));
+  else if (a.state === "done") box.replaceChildren(h("div", { class: "ai done" }, h("span", { class: "orb", style: "background:linear-gradient(135deg,var(--purple),var(--blue))" }, "✦"), h("p", null, `Filled in by Claude ${ago(a.at)}`, a.notes ? h("small", null, a.notes) : null), h("button", { class: "small-btn", title: "Fill in again (your edits stay)", onclick: () => fillNow(it.id) }, "Redo")));
+  else box.replaceChildren(it.photos.length ? h("div", { class: "ai done" }, h("p", null, "Fill in with Claude", h("small", null, S.info.ai?.ready ? "Title, brand, origin, description and a researched price." : "Add a Claude key in Settings first.")), h("button", { class: "small-btn fill", onclick: () => fillNow(it.id) }, "Fill in")) : h("div"));
+}
+const fillNow = (id) => run(() => api("POST", `/api/closet/items/${id}/fill`, {}));
+
+// fields: built once, values patched in place so typing is never interrupted
+const F = [
+  ["brand", "Brand", "text"], ["category", "Category", "select", CATEGORIES.map((c) => [c, CATEGORY_LABEL[c]])], ["subcategory", "Type", "text"], ["size", "Size", "text"],
+  ["condition", "Condition", "select", CONDITIONS.map((c) => [c, CONDITION_LABEL[c]])], ["color", "Colour", "text"], ["material", "Material", "text"], ["origin", "Made in", "text"],
+  ["gender", "Department", "select", GENDERS.map((g) => [g, g[0].toUpperCase() + g.slice(1)])], ["era", "Era", "text"],
+];
+function buildFields(it, box) {
+  const save = async (k, v, cell) => {
+    try { await api("PATCH", `/api/closet/items/${it.id}`, { [k]: v }); cell?.classList.add("saved"); setTimeout(() => cell?.classList.remove("saved"), 1400); }
+    catch (e) { toast(e.message, "bad"); }
+  };
+  const bind = (el, k, cell, conv = (x) => x) => { el.dataset.f = k; el.addEventListener("change", () => save(k, conv(el.value), cell)); };
+  const title = h("textarea", { class: "title-in", rows: 1, placeholder: "Title", "aria-label": "Title", maxlength: 100 }); bind(title, "title");
+  const brandLine = h("div", { class: "brand-line", "data-show": "brandline" });
+  const desc = h("textarea", { placeholder: "Description", rows: 4, maxlength: 4000 }); const descCell = h("div", { class: "cell col" }, h("label", null, "Description"), desc); bind(desc, "description", descCell);
+  const rows = F.map(([k, label, type, opts]) => {
+    const el = type === "select" ? h("select", { "aria-label": label }, opts.map(([v, t]) => h("option", { value: v }, t))) : h("input", { type: "text", placeholder: "—", "aria-label": label, autocomplete: "off" });
+    const cell = h("div", { class: "cell" }, h("label", null, label), el, h("span", { class: "tick" }, "✓")); bind(el, k, cell); return cell;
+  });
+  const meas = h("input", { type: "text", placeholder: "e.g. pit to pit 21in, length 28in" }); const measCell = h("div", { class: "cell col" }, h("label", null, "Measurements"), meas); bind(meas, "measurements", measCell);
+  const tagIn = h("input", { placeholder: "Add tag", "aria-label": "Add a tag", onkeydown: (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); const v = tagIn.value.trim(); if (v) { save("tags", [...(item()?.tags || []), v]); tagIn.value = ""; } } } });
+  const tags = h("div", { class: "tags", "data-show": "tags" });
+  tags._input = tagIn;
+  box.replaceChildren(brandLine, title, h("p", { class: "group-t" }, "Details"), h("div", { class: "group" }, descCell), h("div", { class: "group", style: "margin-top:14px" }, rows, measCell),
+    h("p", { class: "group-t" }, "Tags"), h("div", { class: "group" }, tags));
+}
+function patchFields(it, first) {
+  const box = built.parts.fields, fromAI = built.lastAI !== it.ai?.at && it.ai?.state === "done" && !first;
+  built.lastAI = it.ai?.at;
+  let d = 0;
+  for (const el of box.querySelectorAll("[data-f]")) {
+    const k = el.dataset.f, v = it[k] ?? "";
+    if (document.activeElement === el || el.value === String(v)) continue;
+    el.value = v;
+    if (fromAI && v) { const c = el.closest(".cell") || el; c.classList.remove("fill-in"); void c.offsetWidth; c.style.setProperty("--d", d++); c.classList.add("fill-in"); }
+  }
+  const bl = box.querySelector('[data-show="brandline"]'); bl.textContent = [it.brand, it.size && `Size ${it.size}`].filter(Boolean).join(" · ");
+  const tags = box.querySelector('[data-show="tags"]');
+  tags.replaceChildren(...it.tags.map((t) => h("span", { class: "tag" }, "#" + t, h("button", { "aria-label": `Remove ${t}`, onclick: () => api("PATCH", `/api/closet/items/${it.id}`, { tags: it.tags.filter((x) => x !== t) }).catch((e) => toast(e.message, "bad")) }, "×"))), tags._input);
+}
+function renderPrice(it, box) {
+  const e = it.estimate;
+  const input = h("input", { type: "text", inputmode: "decimal", value: it.price ?? "", "aria-label": "Your price in dollars", placeholder: "0",
+    onchange: () => run(() => api("PATCH", `/api/closet/items/${it.id}`, { price: input.value.replace(/[^\d.]/g, "") || null })) });
+  const kids = [h("div", { class: "price-top" }, h("div", null, h("small", { style: "color:var(--label2);font-size:13px" }, it.status === "sold" ? `Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"}` : "Your price"),
+    it.status === "sold" ? h("div", { class: "price-big" }, h("span", null, "$"), String(it.sold?.price ?? "—")) : h("div", { class: "price-big" }, h("span", null, "$"), input)),
+    e ? h("span", { class: "conf " + e.confidence }, `${e.confidence[0].toUpperCase() + e.confidence.slice(1)} confidence`) : null)];
+  if (e) {
+    const span = Math.max(1, e.high - e.low), pos = Math.max(0, Math.min(100, ((Number(it.price ?? e.mid) - e.low) / span) * 100));
+    kids.push(h("div", { class: "range", title: "Where your price sits in the researched range" }, h("i", { style: `left:${pos}%` })), h("div", { class: "range-l" }, h("span", null, usd(e.low)), h("span", null, `Suggested ${usd(e.mid)}`), h("span", null, usd(e.high))));
+    if (e.why) kids.push(h("p", { class: "why" }, e.why));
+    if (e.comps?.length) kids.push(h("ul", { class: "comps" }, e.comps.map((c) => h("li", null, c.sold ? h("span", { class: "s", style: "flex:none" }, "Sold") : null,
+      c.url ? h("a", { href: c.url, target: "_blank", rel: "noreferrer", style: "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:inherit" }, c.title) : h("span", null, c.title), h("em", null, c.where), h("b", null, usd(c.price))))));
+  }
+  if (it.price && it.status !== "sold") kids.push(h("div", { class: "nets" }, PLATFORMS.map((p) => h("div", { class: "net", title: FEES[p].note }, h("small", null, `You get on ${PLATFORM[p].name}`), h("b", null, usd(netOf(p, it.price), 2))))));
+  const cost = h("input", { type: "text", inputmode: "decimal", value: it.cost ?? "", placeholder: "optional", "aria-label": "What you paid", onchange: () => run(() => api("PATCH", `/api/closet/items/${it.id}`, { cost: cost.value.replace(/[^\d.]/g, "") || null })) });
+  kids.push(h("div", { class: "group", style: "margin-top:14px;box-shadow:none;background:var(--fill2)" }, h("div", { class: "cell" }, h("label", null, "You paid"), cost, h("span", { class: "unit" }, "$"))));
+  box.replaceChildren(h("div", { class: "price-card" }, kids));
+}
+function renderPlats(it, box, actions) {
+  const info = S.info.platforms || {}, ready = readyCheck(it);
+  box.replaceChildren(h("div", { class: "group" }, PLATFORMS.map((p) => {
+    const s = it.platforms[p], mode = info[p]?.mode || "assist";
+    const btns = [];
+    const post = (label = "Post") => h("button", { class: "small-btn", disabled: !ready.ok || it.status === "sold", onclick: () => mode === "kit" ? openKit(it.id, p) : run(() => api("POST", `/api/closet/items/${it.id}/publish`, { platforms: [p] })) }, mode === "kit" ? "Copy kit" : label);
+    if (["off", "error", "removed", "needs"].includes(s.state)) btns.push(post(s.state === "off" ? "Post" : "Try again"));
+    if (s.state === "review" && mode === "kit") btns.push(h("button", { class: "small-btn fill", onclick: () => openKit(it.id, p) }, "Open kit"));
+    if (s.state === "live" && s.url) btns.push(h("a", { class: "small-btn", href: s.url, target: "_blank", rel: "noreferrer" }, "View"));
+    if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: (e) => { if (S.info.windows) { e.preventDefault(); run(() => api("POST", `/api/closet/items/${it.id}/open/${p}`, {})); } } }, "Take down") : null,
+      h("button", { class: "small-btn", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "removed" })) }, "It's down"));
+    const msg = s.msg || (s.state === "live" ? `Listed ${ago(s.at)}` : s.state === "off" ? (mode === "kit" ? "You post it (copy kit)" : mode === "auto" ? "Posts by itself" : "Fills the form, you press Post") : "");
+    return h("div", { class: "plat" }, h("span", { class: "plogo", style: `--c:${PLATFORM[p].color}` }, PLATFORM[p].name[0]),
+      h("div", { class: "pm" }, h("b", null, PLATFORM[p].name, s.state !== "off" ? h("span", { class: "pill " + s.state }, PSTATE_LABEL[s.state]) : null), msg ? h("small", { title: msg }, msg) : null), ...btns);
+  })));
+  const canAll = ready.ok && it.status !== "sold" && PLATFORMS.some((p) => ["off", "error", "removed", "needs"].includes(it.platforms[p].state));
+  actions.replaceChildren(...[
+    it.status !== "sold" ? h("button", { class: "big-btn", disabled: !canAll, onclick: () => publishAll(it) }, it.status === "listed" ? "Post to the rest" : "Publish everywhere") : null,
+    !ready.ok && it.status !== "sold" ? h("p", { class: "hint" }, "Before posting, add " + ready.miss.join(", ") + ".") : null,
+    it.status !== "sold" ? h("button", { class: "big-btn plain", onclick: () => soldSheet(it) }, "Mark as sold") : null].filter(Boolean));
+}
+async function publishAll(it) {
+  await run(async () => {
+    const r = await api("POST", `/api/closet/items/${it.id}/publish`, {});
+    const kit = r.platforms.find((p) => (S.info.platforms[p]?.mode) === "kit");
+    toast("Posting to " + r.platforms.map((p) => PLATFORM[p].name).join(", "), "ok", "↑");
+    if (kit) setTimeout(() => openKit(it.id, kit), 600);
+  });
+}
+function soldSheet(it) {
+  let where = PLATFORMS.find((p) => it.platforms[p].state === "live") || "depop";
+  const price = h("input", { type: "text", inputmode: "decimal", value: it.price ?? "", "aria-label": "Sold for" });
+  const seg = h("div", { class: "seg-mini" }, [...PLATFORMS, "elsewhere"].map((p) => h("button", { "aria-pressed": String(p === where), onclick: (e) => { where = p; for (const b of seg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); } }, PLATFORM[p]?.name || "Elsewhere")));
+  const back = () => openItem(it.id);
+  ui.sheet = "sold";
+  body.replaceChildren(head("Mark as sold", h("button", { class: "txt-btn", onclick: back }, "Back"), h("span", { style: "min-width:64px" })),
+    h("p", { class: "group-t" }, "Where it sold"), h("div", { class: "group" }, h("div", { class: "cell", style: "padding:10px 12px" }, seg)),
+    h("p", { class: "group-t" }, "Price"), h("div", { class: "group" }, h("div", { class: "cell" }, h("label", null, "Sold for"), price, h("span", { class: "unit" }, "$"))),
+    h("p", { class: "hint" }, "Every other live listing turns into “Take down”, so it can't sell twice."),
+    h("button", { class: "big-btn", onclick: async () => { await run(() => api("POST", `/api/closet/items/${it.id}/sold`, { where, price: price.value.replace(/[^\d.]/g, "") || null })); back(); } }, "Mark sold"));
+}
+async function removeItem(id) {
+  const it = S.items.find((i) => i.id === id);
+  if (!confirm(`Delete ${it?.serial} “${it?.title || "Untitled"}” and its photos? Listings already up stay up.`)) return;
+  await run(() => api("DELETE", `/api/closet/items/${id}`, undefined));
+  closeSheet();
+}
+
+// ------------------------------------------------------------------ copy kit (Vinted, or any site by hand)
+function openKit(id, p) { ui.open = id; ui.kit = p; body.replaceChildren(); showSheet("kit"); renderKit(); }
+function renderKit() {
+  const it = item(); if (!it) return closeSheet();
+  if (body.querySelector(".kit") && body.dataset.kit === it.id + ui.kit) return; // built; nothing a live update changes
+  body.dataset.kit = it.id + ui.kit;
+  const p = ui.kit, L = listingFor(p, it), photos = orderedPhotos(it).slice(0, PLATFORM[p].photos);
+  const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
+  const studio = (ph) => `/api/closet/photo/${ph.id}${ph.cut === true ? "-studio.jpg" : ".jpg"}`;
+  const savePhotos = async () => {
+    const files = await Promise.all(photos.map(async (ph, i) => new File([await (await fetch(studio(ph))).blob()], `${it.serial}-${i + 1}.jpg`, { type: "image/jpeg" })));
+    if (navigator.canShare?.({ files })) { try { await navigator.share({ files }); return; } catch (e) { if (e.name === "AbortError") return; } }
+    for (const f of files) { const a = h("a", { href: URL.createObjectURL(f), download: f.name }); document.body.append(a); a.click(); a.remove(); }
+  };
+  const link = h("input", { type: "url", placeholder: `https://www.${p}.com/…`, "aria-label": "Your listing's link" });
+  body.replaceChildren(h("div", { class: "kit" }, head(`Copy to ${PLATFORM[p].name}`, h("button", { class: "txt-btn", onclick: () => openItem(it.id) }, "Back")),
+    h("p", { class: "hint", style: "margin-top:0" }, p === "vinted" ? "Vinted doesn't allow listing apps, so you post this one yourself: save the photos, copy each part, paste in Vinted." : "Paste these into the sell form."),
+    h("p", { class: "group-t" }, "1 · Photos"), h("div", { class: "group" }, h("div", { class: "kit-photos" }, photos.map((ph) => h("img", { src: studio(ph), alt: "" }))),
+      h("div", { class: "cell" }, h("span", { class: "k" }, `${photos.length} photo${photos.length === 1 ? "" : "s"}`), h("span", { style: "flex:1" }), h("button", { class: "small-btn", onclick: savePhotos }, "Save photos"))),
+    L.title ? [h("p", { class: "group-t" }, "2 · Title"), h("div", { class: "group" }, h("div", { class: "kit-text" }, L.title), h("div", { class: "cell" }, h("span", { style: "flex:1" }), h("button", { class: "small-btn", onclick: () => copy(L.title, "Title") }, "Copy title")))] : null,
+    h("p", { class: "group-t" }, (L.title ? "3" : "2") + " · Description"), h("div", { class: "group" }, h("div", { class: "kit-text" }, L.description), h("div", { class: "cell" }, h("span", { style: "flex:1" }), h("button", { class: "small-btn", onclick: () => copy(L.description, "Description") }, "Copy description"))),
+    h("p", { class: "group-t" }, "Details to pick"), h("div", { class: "group" }, [["Price", usd(L.price)], ["Brand", L.brand], ["Size", L.size], ["Condition", L.condition], ["Category", CATEGORY_LABEL[L.category] + (L.subcategory ? ` › ${L.subcategory}` : "")], ["Colour", L.color]].filter(([, v]) => v).map(([k, v]) => h("div", { class: "cell" }, h("span", { class: "k" }, k), h("span", { style: "flex:1;text-align:right;color:var(--label2)" }, v)))),
+    h("a", { class: "big-btn", href: PLATFORM[p].sell, target: "_blank", rel: "noreferrer" }, `Open ${PLATFORM[p].name} ↗`),
+    h("p", { class: "group-t" }, "Posted it? Paste the link"), h("div", { class: "group" }, h("div", { class: "cell" }, link, h("button", { class: "small-btn fill", onclick: () => run(async () => { await api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", url: link.value.trim() }); openItem(it.id); }) }, "Save")))));
+}
+
+// ------------------------------------------------------------------ settings
+function openSettings() { body.replaceChildren(); showSheet("settings"); if (location.hash !== "#settings") history.replaceState(null, "", "#settings"); renderSettings(); loadConnect(); }
+$("#open-settings").onclick = openSettings;
+const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
+// the phone link: only on the computer the Closet runs on (a phone just sees that it's in)
+function phoneGroup() {
+  if (!phone || phone.here !== "computer") return [];
+  if (!phone.on) return [h("p", { class: "group-t" }, "Phone"), h("p", { class: "hint" }, "Phone access is off, or this computer isn't on Wi-Fi. Start the Closet without CLOSET_PHONE=off on a Wi-Fi network to add clothes with your phone's camera.")];
+  const qr = h("div", { class: "qr big" });
+  qrSvg(phone.url).then((svg) => { qr.innerHTML = svg; });
+  return [h("p", { class: "group-t" }, "Phone · add clothes with its camera"),
+    h("div", { class: "group" }, h("div", { class: "cell phone-cell" }, qr, h("div", null, h("b", null, "Scan with your phone's camera"), h("small", null, "Same Wi-Fi as this computer. Then Share › Add to Home Screen, and the Closet opens like an app."),
+      h("button", { class: "txt-btn", onclick: () => copy(phone.url, "Phone link") }, "Copy link")))),
+    h("p", { class: "hint" }, "The link holds a private key: only share it with your own devices.")];
+}
+function renderSettings() {
+  if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing
+  const I = S.info || {}, c = I.cutout || {}, m = I.mail || {};
+  const key = h("input", { type: "password", placeholder: "sk-ant-…", autocomplete: "off", "aria-label": "Claude API key" });
+  const mu = h("input", { type: "email", placeholder: "you@gmail.com", autocomplete: "username", "aria-label": "E-mail address" });
+  const mp = h("input", { type: "password", placeholder: "App password", autocomplete: "off", "aria-label": "App password" });
+  const prefix = h("input", { type: "text", value: S.settings.prefix || "LB", maxlength: 4, "aria-label": "Serial prefix", onchange: () => run(() => api("POST", "/api/closet/settings", { prefix: prefix.value })) });
+  const auto = h("input", { type: "checkbox", checked: S.settings.autoFill !== false, onchange: () => run(() => api("POST", "/api/closet/settings", { autoFill: auto.checked })) });
+  const dot = (tone) => h("span", { class: "okdot " + tone });
+  const prk = h("input", { type: "password", placeholder: connect.photoroom ? "Photoroom key saved" : "Photoroom API key (optional)", autocomplete: "off", "aria-label": "Photoroom API key", oninput: () => { const b = prk.nextSibling; if (b && connect.photoroom) b.textContent = prk.value ? "Replace" : "Remove"; } });
+  body.replaceChildren(head("Settings"),
+    h("p", { class: "group-t" }, "Claude · fills in listings and prices"),
+    h("div", { class: "group" },
+      h("div", { class: "cell" }, dot(connect.claude || I.ai?.ready ? "ok" : "warn"), h("span", { style: "flex:1" }, connect.claude ? "Key saved" : I.ai?.ready ? "Using this computer's sign-in" : "Not connected"), h("small", { style: "color:var(--label2)" }, I.ai?.model || "")),
+      h("div", { class: "cell" }, key, h("button", { class: "small-btn fill", onclick: () => run(async () => { const r = await api("POST", "/api/settings/claude", { value: key.value.trim() }); key.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, connect.claude ? "Replace" : "Save"))),
+    h("p", { class: "hint" }, "Make a key at platform.claude.com › API keys (about $0.10–$0.25 an item), or run `ant auth login` on the computer the Closet runs on."),
+    h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Fill in new items by themselves"), h("label", { class: "switch" }, auto, h("i")))),
+
+    ...phoneGroup(),
+
+    h("p", { class: "group-t" }, "Sale e-mails · marks items sold everywhere"),
+    h("div", { class: "group" },
+      h("div", { class: "cell" }, dot(m.state === "on" ? "ok" : m.state === "error" ? "bad" : "warn"), h("span", { style: "flex:1" }, connect.mail ? `Reading ${connect.mail}` : "Not connected", m.msg ? h("small", { style: "display:block;color:var(--label2);font-size:13px" }, m.msg) : null),
+        connect.mail ? h("button", { class: "small-btn", onclick: () => run(async () => { await api("POST", "/api/closet/mail/check", {}); toast("Checked", "ok", "✓"); }) }, "Check now") : null),
+      h("div", { class: "cell" }, h("label", null, "E-mail"), mu), h("div", { class: "cell" }, h("label", null, "App password"), mp),
+      h("div", { class: "cell" }, h("span", { style: "flex:1" }), h("button", { class: "small-btn fill", onclick: () => run(async () => { const r = await api("POST", "/api/settings/mail", { value: { user: mu.value.trim(), pass: mp.value } }); mp.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, connect.mail ? "Replace" : "Connect"))),
+    h("p", { class: "hint" }, "Depop, Grailed and Vinted e-mail you when something sells. The Closet reads only their mail, every 5 minutes, and never sends any. Gmail: turn on 2-Step Verification, then make an app password at myaccount.google.com/apppasswords."),
+
+    h("p", { class: "group-t" }, "Marketplaces"),
+    h("div", { class: "group" }, PLATFORMS.map((p) => {
+      const pi = I.platforms?.[p] || {};
+      const modes = (pi.modes || []).length < 2 ? null : h("div", { class: "seg-mini" }, (pi.modes || []).map((md) => h("button", { "aria-pressed": String(md === pi.mode), onclick: () => { if (md === "auto" && !confirm(`${PLATFORM[p].name} auto-posting presses Post for you. Marketplaces' rules discourage automated posting; a flagged account can be limited. Turn it on?`)) return; run(() => api("POST", "/api/closet/settings", { modes: { [p]: md } })); } }, { assist: "You press Post", auto: "Auto", kit: "Copy kit" }[md])));
+      return h("div", { class: "plat set" }, h("span", { class: "plogo", style: `--c:${PLATFORM[p].color}` }, PLATFORM[p].name[0]),
+        h("div", { class: "pm" }, h("b", null, PLATFORM[p].name), h("small", null, p === "vinted" ? "Vinted's terms ban listing apps: you paste it in" : pi.signedIn ? "Signed in on this computer" : "Not signed in yet")),
+        p !== "vinted" ? h("button", { class: "small-btn", disabled: !I.windows, title: I.windows ? "" : "Sign-in opens a window on the computer the Closet runs on", onclick: () => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }) }, pi.signedIn ? "Sign in again" : "Sign in") : null, modes);
+    })),
+    h("p", { class: "hint" }, I.windows ? "Posting opens each sell page in your own signed-in browser on this computer, adds the photos and fills it in. You check it and press Post; the link comes back by itself." : "Posting needs the Closet running on your computer (it opens a browser window). Here, use each listing's copy kit."),
+
+    h("p", { class: "group-t" }, "Photos"),
+    h("div", { class: "group" }, h("div", { class: "cell" }, dot(c.engine !== "none" ? "ok" : c.local === "failed" ? "bad" : "warn"),
+      h("span", { style: "flex:1" }, c.engine === "photoroom" ? "Background removal: Photoroom" : c.local === "ready" ? "Background removal: on this computer (free)" : c.local === "installing" ? "Setting up background removal… (one-time, 1–3 min)" : c.local === "failed" ? "Background removal couldn't be set up" : "Background removal sets itself up with the first photo",
+        c.msg ? h("small", { style: "display:block;color:var(--label2);font-size:13px" }, c.msg) : null)),
+      h("div", { class: "cell" }, prk, h("button", { class: "small-btn" + (connect.photoroom ? "" : " fill"), onclick: () => run(async () => { const r = await api("POST", "/api/settings/photoroom", connect.photoroom && !prk.value.trim() ? { remove: true } : { value: prk.value.trim() }); prk.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, connect.photoroom ? (prk.value ? "Replace" : "Remove") : "Save"))),
+    h("p", { class: "hint" }, "Free on this computer. Optional: a Photoroom API key (about $0.02 a photo) gives cleaner edges on fuzzy knits and hair."),
+
+    h("p", { class: "group-t" }, "Serial numbers"),
+    h("div", { class: "group" }, h("div", { class: "cell" }, h("label", null, "Prefix"), prefix), h("div", { class: "cell" }, h("span", { class: "k" }, "Next looks like"), h("span", { style: "flex:1;text-align:right;color:var(--label2);font-family:ui-monospace,Menlo,monospace" }, `${(S.settings.prefix || "LB")}-${String(new Date().getFullYear()).slice(-2)}-0001`))),
+
+    h("p", { class: "group-t" }, "Your data"),
+    h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),
+    h("p", { class: "hint" }, "Why isn't everything automatic? Depop's API is invitation-only, Grailed has none, and Vinted bans listing apps. The README explains each one."));
+}
+
+// ------------------------------------------------------------------ toasts, errors, routing
+let toastT = null;
+function toast(text, tone = "ok", icon = tone === "bad" ? "!" : "✓") {
+  const t = $("#toast"); clearTimeout(toastT);
+  t.className = "toast" + (tone === "bad" ? " bad" : ""); t.replaceChildren(h("span", { class: "ic" }, icon), h("span", null, text)); t.hidden = false;
+  toastT = setTimeout(() => { t.classList.add("out"); setTimeout(() => { t.hidden = true; }, 340); }, tone === "bad" ? 4200 : 2600);
+}
+async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, "bad"); } }
+function route() {
+  const m = location.hash.match(/^#item\/(it_[a-f0-9]+)$/);
+  if (m && S.items.some((i) => i.id === m[1])) { if (ui.open !== m[1]) openItem(m[1]); }
+  else if (location.hash === "#settings") { if (ui.sheet !== "settings") openSettings(); }
+}
+addEventListener("hashchange", route);
+$("#q").addEventListener("input", (e) => { ui.q = e.target.value.trim(); renderGrid(true); });
+const bar = $("#bar"), controls = $(".controls");
+addEventListener("scroll", () => { const y = scrollY; bar.classList.toggle("scrolled", y > 40); controls.classList.toggle("stuck", controls.getBoundingClientRect().top <= bar.offsetHeight + 1); }, { passive: true });
+addEventListener("resize", movePill);
+$("#today").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+
+// first paint from a plain GET (fast), then live
+(async () => {
+  try { S = await (await fetch("/api/closet")).json(); } catch {}
+  render(); route(); connectLive(); loadConnect();
+})();
+window.__closet = { get state() { return S; } }; // tests

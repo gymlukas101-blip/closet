@@ -1,0 +1,50 @@
+{
+  "_note": "How server/post.mjs finds each sell form's fields. NOT checked against the live sites (they need a signed-in account): first guesses from labels and placeholders. A field it can't find is listed as 'fill this yourself', never guessed. To fix one, run a calibrate pass (node server/post.mjs --calibrate <platform>), which saves the form's labels and inputs to the private folder, then edit here. Each entry is a list tried in order: label:<regex>, placeholder:<regex>, css:<selector>, role:<role>:<name regex>.",
+  "depop": {
+    "sell": "https://www.depop.com/products/create/",
+    "signedOut": "(/login|/signup)",
+    "listing": "^https://www\\.depop\\.com/products/(?!create)[^/?#]+",
+    "fields": {
+      "description": ["label:^description", "css:textarea[name*=description i]", "css:textarea"],
+      "price": ["label:^(item )?price", "css:input[name*=price i]", "placeholder:^(0\\.00|price)"],
+      "brand": ["label:^brand", "placeholder:brand", "css:input[name*=brand i]"],
+      "size": ["label:^size", "role:combobox:^size"],
+      "condition": ["label:^condition", "role:combobox:^condition"],
+      "category": ["label:^category", "role:combobox:^category"],
+      "color": ["label:^colou?r", "role:combobox:^colou?r"]
+    },
+    "submit": ["role:button:^(post|list|publish)( item| listing)?$"]
+  },
+  "grailed": {
+    "sell": "https://www.grailed.com/sell/new",
+    "signedOut": "(/users/sign_up|/login|signin)",
+    "listing": "^https://www\\.grailed\\.com/listings/\\d+",
+    "fields": {
+      "title": ["label:^(item name|title)", "placeholder:(item name|title)", "css:input[name*=title i]"],
+      "description": ["label:^description", "css:textarea[name*=description i]", "css:textarea"],
+      "price": ["label:^price", "css:input[name*=price i]"],
+      "brand": ["label:^designer", "placeholder:designer", "css:input[name*=designer i]"],
+      "size": ["label:^size", "role:combobox:^size"],
+      "condition": ["label:^condition", "role:combobox:^condition"],
+      "category": ["label:^(department|category)", "role:combobox:^(department|category)"],
+      "color": ["label:^colou?r", "css:input[name*=color i]"]
+    },
+    "submit": ["role:button:^(publish|list item|post)$"]
+  },
+  "vinted": {
+    "sell": "https://www.vinted.com/items/new",
+    "signedOut": "(/member/signup|/login|select_type)",
+    "listing": "^https://www\\.vinted\\.[a-z.]+/items/\\d+",
+    "fields": {
+      "title": ["label:^title", "css:input[name*=title i]", "css:[data-testid*=title] input"],
+      "description": ["label:^(describe|description)", "css:textarea[name*=description i]", "css:textarea"],
+      "price": ["label:^price", "css:input[name*=price i]"],
+      "brand": ["label:^brand", "css:input[name*=brand i]"],
+      "size": ["label:^size", "css:input[name*=size i]"],
+      "condition": ["label:^condition", "css:input[name*=status i]"],
+      "category": ["label:^category", "css:input[name*=catalog i]"],
+      "color": ["label:^colou?r", "css:input[name*=color i]"]
+    },
+    "submit": ["role:button:^(upload|post|publish)$"]
+  }
+}

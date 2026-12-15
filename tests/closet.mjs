@@ -1,0 +1,391 @@
+// 👕 Closet: shared rules (web/logic.js), the inventory routes (server/closet.js) with stand-ins for Claude, the
+// cut-out and the mail, sale-e-mail matching, your keys (server/settings.js), the app's own server (server/main.js)
+// and the posting helper (server/post.mjs) against a stand-in sell page in headless Chromium. Never touches your
+// real Closet folder: everything runs in a temporary one (CLOSET_HOME).
+//   node tests/closet.mjs            (CLOSET_SKIP_BROWSER=1 skips the helper's browser part)
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  PLATFORMS, FEES, netOf, serialOf, SERIAL_RE, blankItem, applyEdit, applyFill, readyCheck, listingFor, markSold, statusFromPlatforms, totals,
+  matches, parseSaleMail, matchSale, roundPrice, FILL_SCHEMA, orderedPhotos,
+} from "../web/logic.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "closet-test-"));
+process.env.CLOSET_HOME = path.join(TMP, "home"); // the data, keys, job files and profiles go here, never the real folder
+const { createCloset, MODES } = await import("../server/closet.js");
+const { createSettings } = await import("../server/settings.js");
+const { prune } = await import("../server/cutout.js");
+
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const AT = "2026-12-15T12:00:00.000Z";
+
+const FILL = {
+  title: "Champion Reverse Weave Hoodie Grey L", description: "Heavy grey Champion hoodie. Light wear on the cuffs.", brand: "Champion", category: "tops", subcategory: "Hoodie",
+  gender: "unisex", size: "L", color: "Grey", material: "82% cotton, 18% polyester", origin: "USA", condition: "good", era: "90s", tags: ["Champion", "#vintage", "hoodie", "hoodie"],
+  measurements: "", priceLow: 38, priceMid: 52, priceHigh: 70, priceConfidence: "medium", priceReasoning: "Sold ones went for $40-65.",
+  comps: [{ title: "Champion RW hoodie L", price: 64, platform: "eBay", sold: true, url: "https://www.ebay.com/itm/1" }, { title: "bad link", price: 30, platform: "x", sold: false, url: "javascript:alert(1)" }],
+  notes: "Measure pit to pit.",
+};
+
+// ------------------------------------------------------------------ shared rules
+{
+  ok(serialOf("lb", 7, new Date("2026-03-01T12:00:00")) === "LB-26-0007", "serial: prefix, year, padded number");
+  ok(serialOf("x1y!", 12345, new Date("2027-01-02T12:00:00")) === "XY-27-12345", "serial: letters only, long numbers kept");
+  ok(serialOf("", 0) .startsWith("LB-"), "serial: empty prefix falls back to LB");
+  ok(SERIAL_RE.test("LB-26-0007") && !SERIAL_RE.test("LB-2026-7"), "serial pattern");
+  ok(netOf("depop", 100) === 96.25, "Depop net: 3.3% + $0.45");
+  ok(netOf("grailed", 100) === 90.02, "Grailed under $120: 6% + 3.49% + $0.49");
+  ok(netOf("grailed", 200) === 174.53, "Grailed from $120: 9% + 3.49% + $0.49");
+  ok(netOf("grailed", 20) === 16.82, "Grailed's commission is at least $1.99");
+  ok(netOf("vinted", 100) === 100, "Vinted: the buyer pays the fees");
+  ok(netOf("depop", 0) === null && netOf("nope", 10) === null, "net: no price or unknown platform → null");
+  ok(roundPrice(52) === 50 && roundPrice(53) === 55 && roundPrice(12.4) === 12 && roundPrice(0) === null, "list prices round like a person sets them");
+
+  let it = blankItem({ id: "it_1", serial: "LB-26-0001", at: AT });
+  ok(it.status === "draft" && PLATFORMS.every((p) => it.platforms[p].state === "off"), "a new item is a draft, posted nowhere");
+  ok(!readyCheck(it).ok && readyCheck(it).miss.includes("a photo"), "a draft needs a photo before posting");
+
+  const filled = applyFill(it, FILL, AT);
+  ok(filled.title === FILL.title && filled.brand === "Champion" && filled.origin === "USA", "the fill sets the text fields");
+  ok(JSON.stringify(filled.tags) === JSON.stringify(["champion", "vintage", "hoodie"]), "tags: lower case, no #, no repeats");
+  ok(filled.price === 50 && filled.estimate.low === 38 && filled.estimate.high === 70, "price: rounded mid, the range kept");
+  ok(filled.estimate.comps.length === 2 && filled.estimate.comps[0].url.startsWith("https://") && filled.estimate.comps[1].url === "", "comps: only https links survive");
+  ok(filled.ai.state === "done" && filled.log.at(-1).what.includes("$38–$70"), "the fill is logged");
+
+  // the user's own edits survive a second fill
+  const e = applyEdit(filled, { title: "My own title", price: 61, size: "XL" }, AT);
+  ok(e.ok && e.item.edited.includes("title") && e.item.edited.includes("price"), "edits are remembered");
+  const again = applyFill(e.item, { ...FILL, title: "Claude's title", priceMid: 40, size: "M" }, AT);
+  ok(again.title === "My own title" && again.price === 61 && again.size === "XL", "a new fill never overwrites what you changed");
+  ok(applyEdit(filled, { price: "abc" }).ok === false, "a price must be a number");
+  ok(applyEdit(filled, { category: "spaceships" }).ok === false, "unknown category refused");
+  ok(applyEdit(filled, { status: "sold" }).ok === false, "sold is set by selling, not typed");
+  ok(applyEdit(filled, { hacker: 1 }).ok === false, "unknown fields refused");
+  ok(applyEdit(filled, { title: "x".repeat(500) }).item.title.length === 100, "the title is cut to 100");
+
+  const withPhoto = { ...again, photos: [{ id: "ph_a" }, { id: "ph_b" }], cover: "ph_b" };
+  ok(orderedPhotos(withPhoto)[0].id === "ph_b", "the cover photo goes first");
+  ok(readyCheck(withPhoto).ok, "photo, title, description, brand, size and price: ready");
+  const d = listingFor("depop", withPhoto), g = listingFor("grailed", withPhoto), v = listingFor("vinted", withPhoto);
+  ok(d.title === "" && d.description.startsWith("My own title") && /#champion/.test(d.description), "Depop: no title field, hashtags at the end");
+  ok(d.description.length <= 1000 && g.title.length <= 60 && v.title.length <= 100, "each platform's length limits");
+  ok(g.condition === "Used" && v.condition === "Good" && d.condition === "Used - Excellent", "each platform's condition words");
+  ok(g.description.includes("Ref LB-26-0001") && g.description.includes("Made in USA"), "the serial and origin go into the description");
+  const long = listingFor("depop", { ...withPhoto, description: "word ".repeat(400) });
+  ok(long.description.length <= 1000 && /#champion/.test(long.description), "a long Depop description is cut but keeps its hashtags");
+
+  // selling
+  const live = structuredClone(withPhoto);
+  live.platforms.depop = { state: "live", url: "https://www.depop.com/products/me-hoodie/", ref: "me-hoodie" };
+  live.platforms.grailed = { state: "live", url: "https://www.grailed.com/listings/123", ref: "123" };
+  live.platforms.vinted = { state: "review", url: "", ref: "" };
+  live.status = statusFromPlatforms(live);
+  ok(live.status === "listed", "live anywhere → listed");
+  const s = markSold(live, "grailed", 70, AT);
+  ok(s.changed && s.item.status === "sold" && s.item.sold.net === netOf("grailed", 70), "sold: status, price and net");
+  ok(s.item.platforms.grailed.state === "sold" && s.item.platforms.depop.state === "delist", "the other live listing is to come down");
+  ok(s.item.platforms.vinted.state === "delist", "a kit waiting in review may have been posted: take it down too");
+  ok(!markSold(s.item, "depop", 10, AT).changed, "selling twice changes nothing");
+  const t = totals([s.item, withPhoto], Date.parse(AT));
+  ok(t.sold === 1 && t.soldGross === 70 && t.needs === 1 && t.month === s.item.sold.net, "totals: sold, money, this month, needs you");
+  ok(matches(withPhoto, "champion xl") && !matches(withPhoto, "nike") && matches(s.item, "", "needs"), "search and the Needs-you filter");
+
+  // sale e-mails
+  const m1 = parseSaleMail({ from: "Grailed <noreply@grailed.com>", subject: "Congrats! Your item sold", text: "Champion Reverse Weave Hoodie sold for $70.00 https://www.grailed.com/listings/123" });
+  ok(m1 && m1.where === "grailed" && m1.price === 70, "a Grailed sale e-mail is read");
+  ok(!parseSaleMail({ from: "news@grailed.com", subject: "New arrivals this week", text: "" }), "a newsletter isn't a sale");
+  ok(!parseSaleMail({ from: "sold@depop.com.evil.io", subject: "You sold", text: "" }), "a look-alike sender isn't Depop");
+  ok(parseSaleMail({ from: "x@mail.depop.com", subject: "You've sold an item", text: "" })?.where === "depop", "Depop's subdomains count");
+  ok(matchSale([live], m1).how === "link", "matched by the listing link");
+  ok(matchSale([live], { where: "depop", serial: "LB-26-0001", urls: [], text: "", subject: "" }).how === "serial", "matched by serial");
+  const other = { ...structuredClone(live), id: "it_2", serial: "LB-26-0002", title: "Nike Air Max 90", brand: "Nike" };
+  other.platforms.depop = { state: "live", url: "https://www.depop.com/products/me-nike/", ref: "me-nike" };
+  ok(matchSale([live, other], { where: "depop", urls: [], text: "Your Nike Air Max 90 sold", subject: "Item sold" }).item?.id === "it_2", "matched by title words when one fits clearly");
+  ok(matchSale([live, other], { where: "depop", urls: [], text: "Your item sold", subject: "Item sold" }).item === null, "no guess when nothing fits");
+
+  // Claude's tool schema: strict-mode rules
+  const strictOk = (o) => o.type !== "object" || (o.additionalProperties === false && Object.keys(o.properties).every((k) => o.required.includes(k)) && Object.values(o.properties).every((p) => strictOk(p.items || p)));
+  ok(strictOk(FILL_SCHEMA), "fill_listing schema: every object closed, every field required");
+  ok(Object.keys(MODES).every((p) => PLATFORMS.includes(p)) && MODES.vinted.length === 1 && MODES.vinted[0] === "kit", "Vinted is copy-kit only (its terms ban listing apps)");
+}
+
+// ------------------------------------------------------------------ the server
+const JPG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
+const cutCalls = [], aiCalls = [], spawned = [];
+const fakeCut = { info: () => ({ engine: "local", local: "ready" }), sharpOnly: async () => null,
+  cut: async (src, base) => { cutCalls.push(src); fs.writeFileSync(base + "-cut.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])); fs.writeFileSync(base + "-studio.jpg", JPG); return { ok: true }; } };
+let aiMode = "ok";
+const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push({ photos, hint }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { fill: FILL, usage: { input: 1, output: 1, searches: 1 } }; } };
+let mailOnSale = null, mailChecks = 0;
+const fakeMail = (o) => { mailOnSale = o.onSale; return { start() {}, stop() {}, check: async () => { mailChecks++; o.onStatus({ state: "on", msg: "" }); return { ok: true, found: 0 }; } }; };
+let windows = true;
+// the helper as a stand-in process: prints what a real run would
+const fakeSpawn = (cmd, args) => {
+  spawned.push(args);
+  const { EventEmitter } = awaitless();
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  setTimeout(() => {
+    if (args[1] === "--signin") { child.emit("close", 0); return; }
+    const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
+    child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
+    child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
+    child.emit("close", 0);
+  }, 20);
+  return child;
+};
+function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
+
+const dataDir = path.join(TMP, "data", "closet");
+const closet = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, log: () => {} });
+// sign-ins exist for Depop and Grailed (the helper writes account.json after a sign-in)
+for (const p of ["depop", "grailed"]) { const d = path.join(process.env.CLOSET_HOME, "browser", p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "account.json"), "{}"); }
+const srv = http.createServer((req, res) => { const parts = req.url.split("?")[0].split("/").filter(Boolean); if (parts[1] === "closet") closet.handle(req, res, parts); else { res.writeHead(404); res.end(); } });
+await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+const BASE = `http://127.0.0.1:${srv.address().port}`;
+const call = async (method, url, body, type = "application/json", headers = {}) => {
+  const r = await fetch(BASE + url, { method, headers: { ...(body !== undefined ? { "content-type": type } : {}), ...headers }, body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body });
+  let j = null; try { j = await r.json(); } catch {}
+  return { status: r.status, j };
+};
+const state = async () => (await call("GET", "/api/closet")).j;
+const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(25); } return false; };
+
+{
+  let s = await state();
+  ok(s.ok && s.items.length === 0 && s.settings.prefix === "LB" && s.settings.modes.vinted === "kit", "an empty closet with default settings");
+  ok((await call("POST", "/api/closet/items", {}, "text/plain")).status === 415, "a write without a JSON type is refused (no cross-site posts)");
+  ok((await call("POST", "/api/closet/items", {}, "application/json", { origin: "https://evil.example" })).status === 403, "a write from another site is refused");
+  const a = await call("POST", "/api/closet/items", {});
+  const id = a.j.item.id;
+  ok(a.status === 200 && /^LB-\d{2}-0001$/.test(a.j.item.serial), "a new item gets the first serial");
+  const b = await call("POST", "/api/closet/items", {});
+  ok(/-0002$/.test(b.j.item.serial), "serials count up");
+  await call("DELETE", `/api/closet/items/${b.j.item.id}`, {});
+  const c = await call("POST", "/api/closet/items", {});
+  ok(/-0003$/.test(c.j.item.serial), "a deleted item's serial is never reused");
+  await call("DELETE", `/api/closet/items/${c.j.item.id}`, {});
+
+  ok((await call("POST", `/api/closet/items/${id}/fill`, {})).status === 409, "no fill without a photo");
+  ok((await call("POST", `/api/closet/items/${id}/photos`, Buffer.from("hello"), "image/jpeg")).status === 415, "a photo that isn't one is refused");
+  const ph = await call("POST", `/api/closet/items/${id}/photos`, JPG, "image/jpeg");
+  ok(ph.status === 200 && /^ph_[a-f0-9]{12}$/.test(ph.j.photo), "a photo is saved");
+  ok(await until(async () => (await state()).items[0].photos[0].cut === true), "the cut-out follows");
+  ok(fs.existsSync(path.join(dataDir, "photos", ph.j.photo + "-studio.jpg")), "the studio copy is on disk");
+  const img = await fetch(`${BASE}/api/closet/photo/${ph.j.photo}.jpg`);
+  ok(img.status === 200 && img.headers.get("content-type") === "image/jpeg", "the photo is served");
+  ok((await fetch(`${BASE}/api/closet/photo/..%2F..%2Fcloset.json`)).status === 404, "no path tricks through the photo route");
+
+  // Claude fills in; the user's typed brand goes along as a hint
+  await call("PATCH", `/api/closet/items/${id}`, { brand: "Champion" });
+  ok((await call("POST", `/api/closet/items/${id}/fill`, {})).status === 202, "the fill starts");
+  ok((await state()).items[0].ai.state === "working", "…and shows as working");
+  ok(await until(async () => (await state()).items[0].ai.state === "done"), "the fill lands");
+  s = await state();
+  ok(aiCalls[0].hint.brand === "Champion" && aiCalls[0].photos[0].path.endsWith(".jpg"), "Claude gets the original photos and what you typed");
+  ok(s.items[0].status === "ready" && s.items[0].price === 50, "filled and priced: ready to post");
+  aiMode = "fail"; await call("POST", `/api/closet/items/${id}/fill`, {});
+  ok(await until(async () => (await state()).items[0].ai.state === "error"), "a failed fill shows its error");
+  ok((await state()).items[0].title === FILL.title, "…and keeps the listing it had");
+  aiMode = "ok";
+
+  // posting: Vinted gets a kit, Depop and Grailed go through the helper one at a time
+  const pub = await call("POST", `/api/closet/items/${id}/publish`, {});
+  ok(pub.status === 200 && pub.j.platforms.length === 3, "publish everywhere");
+  ok(await until(async () => { const it = (await state()).items[0]; return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 4000), "both helper posts come back live");
+  s = await state();
+  ok(s.items[0].platforms.vinted.state === "review" && /copy/i.test(s.items[0].platforms.vinted.msg), "Vinted waits for the copy kit");
+  ok(s.items[0].status === "listed" && s.items[0].platforms.grailed.ref === "999", "listed, with the listing's id");
+  const jobs = spawned.filter((a) => a[1] !== "--signin").map((a) => a[1]);
+  ok(jobs.length === 2 && jobs.every((f) => f.startsWith(process.env.CLOSET_HOME)), "job files go in the private folder");
+  ok(jobs.every((f) => !fs.existsSync(f)), "…and are removed after");
+  ok((await call("POST", `/api/closet/items/${id}/platform/vinted`, { state: "live", url: "https://evil.example/x" })).status === 400, "only a marketplace link is accepted");
+  ok((await call("POST", `/api/closet/items/${id}/platform/vinted`, { state: "live", url: "https://www.vinted.com/items/555-hoodie" })).status === 200, "you paste the Vinted link");
+  ok((await state()).items[0].platforms.vinted.ref === "555", "…and its id is kept");
+
+  // no computer to show a window: a post says so instead of failing quietly
+  windows = false;
+  const id2 = (await call("POST", "/api/closet/items", {})).j.item.id;
+  await call("POST", `/api/closet/items/${id2}/photos`, JPG, "image/jpeg");
+  await call("PATCH", `/api/closet/items/${id2}`, { title: "Nike tee", description: "Black tee", brand: "Nike", size: "M", price: 20 });
+  await call("POST", `/api/closet/items/${id2}/publish`, { platforms: ["depop"] });
+  ok((await state()).items.find((x) => x.id === id2).platforms.depop.state === "needs", "no window here: the post needs your computer");
+  ok((await call("POST", "/api/closet/signin/depop", {})).status === 409, "…and so does a sign-in");
+  windows = true;
+  ok((await call("POST", `/api/closet/items/${id2}/publish`, { platforms: ["vinted"] })).status === 200, "publishing one platform");
+  ok((await call("POST", "/api/closet/settings", { modes: { vinted: "auto" } })).status === 400, "Vinted can't be switched to auto");
+  ok((await call("POST", "/api/closet/settings", { modes: { depop: "auto" }, prefix: "kc" })).status === 200, "Depop can");
+  ok((await state()).settings.prefix === "KC", "the serial prefix is saved in capitals");
+
+  // a sale e-mail: sold everywhere, the others to take down
+  await mailOnSale({ where: "grailed", serial: null, urls: ["https://www.grailed.com/listings/999"], price: 66, text: "", subject: "Your item sold", mailId: "1:10", at: AT });
+  s = await state();
+  let it = s.items.find((x) => x.id === id);
+  ok(it.status === "sold" && it.sold.where === "grailed" && it.sold.price === 66, "the sale e-mail marks it sold");
+  ok(it.platforms.depop.state === "delist" && it.platforms.vinted.state === "delist", "Depop and Vinted turn to Take down");
+  ok(s.totals.needs >= 1, "…and show under Needs you");
+  await mailOnSale({ where: "grailed", serial: null, urls: ["https://www.grailed.com/listings/999"], price: 66, text: "", subject: "Your item sold", mailId: "1:10", at: AT });
+  ok((await state()).unmatched.length === 0, "the same e-mail twice is ignored");
+  await mailOnSale({ where: "depop", serial: null, urls: [], price: 12, text: "something sold", subject: "You sold an item", mailId: "1:11", at: AT });
+  s = await state();
+  ok(s.unmatched.length === 1 && s.unmatched[0].where === "depop", "an e-mail it can't match waits for you");
+  ok((await call("POST", `/api/closet/unmatched/${encodeURIComponent("1:11")}`, { itemId: id2 })).status === 200, "you pick the item");
+  s = await state();
+  ok(s.items.find((x) => x.id === id2).status === "sold" && s.unmatched.length === 0, "…and it's sold");
+  ok((await call("POST", `/api/closet/items/${id}/platform/depop`, { state: "removed" })).status === 200, "you confirm it's down");
+  it = (await state()).items.find((x) => x.id === id);
+  ok(it.platforms.depop.state === "removed" && it.status === "sold", "taken down, still sold");
+  ok((await call("POST", `/api/closet/items/${id}/publish`, {})).status === 409, "a sold item can't be posted again");
+  ok((await call("POST", "/api/closet/mail/check", {})).status === 200 && mailChecks === 1, "check mail now");
+
+  // the spreadsheet
+  const raw = Buffer.from(await (await fetch(`${BASE}/api/closet/export.csv`)).arrayBuffer());
+  const csv = raw.toString("utf8");
+  ok(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, "the spreadsheet starts with a BOM, so Excel reads the accents");
+  ok(csv.includes("serial,status,title") && csv.includes("Champion Reverse Weave Hoodie Grey L") && csv.includes("Nike tee") && csv.split("\r\n").length === 4, "the spreadsheet export: a header and one row per item");
+
+  // saved to disk and loaded again; a helper that was running when the server stopped is shown as stopped
+  closet.flush();
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "closet.json"), "utf8"));
+  ok(saved.items.length === 2 && saved.seq === 4, "the closet is saved");
+  saved.items[0].platforms.depop.state = "posting"; fs.writeFileSync(path.join(dataDir, "closet.json"), JSON.stringify(saved));
+  const again = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  ok(again.view().items[0].platforms.depop.state === "error", "after a restart, an interrupted post shows as failed");
+  again.stop();
+  const id3 = (await call("POST", "/api/closet/items", {})).j.item.id;
+  await call("PATCH", `/api/closet/items/${id3}`, { title: '=HYPERLINK("https://evil.example","x")' });
+  ok((await (await fetch(`${BASE}/api/closet/export.csv`)).text()).includes(`"'=HYPERLINK(""https://evil.example""`), "a title that looks like a formula is exported as text");
+}
+closet.stop(); srv.close();
+
+// ------------------------------------------------------------------ keys
+{
+  const cfgPath = path.join(TMP, "config.local.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({ other: "keep-me" }));
+  let asked = null;
+  const GOOD = "sk-ant-good-key-1234567890";
+  const conn = createSettings({ cfgPath, fetchImpl: async (url, o) => { asked = { url, key: o.headers["x-api-key"] }; const good = o.headers["x-api-key"] === GOOD; return { status: good ? 200 : 401, ok: good, body: null }; },
+    imapCheck: async ({ pass }) => pass === "abcdabcdabcdabcd" });
+  const ks = http.createServer((req, res) => conn.handle(req, res, req.url.split("/").filter(Boolean), { isLocal: false }));
+  await new Promise((r) => ks.listen(0, "127.0.0.1", r));
+  const save = async (id, b) => { const r = await fetch(`http://127.0.0.1:${ks.address().port}/api/settings/${id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }); return { status: r.status, ...(await r.json()) }; };
+  ok((await save("claude", { value: "not-a-claude-key-at-all" })).status === 400, "a Claude key must start with sk-ant-");
+  ok((await save("claude", { value: "sk-ant-wrong-key-1234567890" })).status === 400, "a key Anthropic refuses isn't saved");
+  const good = await save("claude", { value: GOOD });
+  ok(good.status === 200 && good.claude === true && asked.url.startsWith("https://api.anthropic.com/"), "a good key is checked with Anthropic and saved");
+  const mailBad = await save("mail", { value: { user: "me@gmail.com", pass: "wrongwrongwrong1" } });
+  ok(mailBad.status === 400 && /app password/i.test(mailBad.error), "a refused mail sign-in isn't saved");
+  const mailOk = await save("mail", { value: { user: "me@gmail.com", pass: "abcd abcd abcd abcd" } });
+  ok(mailOk.status === 200, "an app password with spaces works");
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  ok(cfg.other === "keep-me" && cfg.anthropicKey === GOOD && cfg.mail.host === "imap.gmail.com" && cfg.mail.pass === "abcdabcdabcdabcd", "saved beside the other keys, host found from the address");
+  ok(mailOk.mail === "m…@gmail.com" && !JSON.stringify(mailOk).includes("abcdabcd") && !JSON.stringify(mailOk).includes(GOOD), "the status never shows a key or password");
+  ok((await save("mail", { value: { user: "me@unknownmail.zz", pass: "abcdabcdabcdabcd" } })).status === 400, "an unknown provider needs its IMAP host");
+  await save("claude", { remove: true });
+  ok(!JSON.parse(fs.readFileSync(cfgPath, "utf8")).anthropicKey, "the Claude key can be removed");
+  ks.close();
+}
+
+// ------------------------------------------------------------------ the cut-out engine's trim
+{
+  const d = path.join(TMP, "engine", "node_modules", "onnxruntime-node", "bin", "napi-v3");
+  for (const p of ["win32/x64/a.dll", "darwin/arm64/b.dylib", `${process.platform}/${process.arch}/libonnxruntime.so`, `${process.platform}/${process.arch}/libonnxruntime_providers_cuda.so`, `${process.platform}/other/x.so`]) {
+    fs.mkdirSync(path.dirname(path.join(d, p)), { recursive: true }); fs.writeFileSync(path.join(d, p), "x");
+  }
+  prune(path.join(TMP, "engine"));
+  const left = fs.readdirSync(path.join(d, process.platform, process.arch));
+  ok(left.includes("libonnxruntime.so") && !left.some((f) => f.includes("cuda")), "prune keeps this computer's runtime and drops the GPU add-on");
+  ok(fs.readdirSync(d).length === 1 && fs.readdirSync(path.join(d, process.platform)).length === 1, "…and other systems' files");
+}
+
+// ------------------------------------------------------------------ the app's own server
+{
+  const home = path.join(TMP, "apphome"), port = 20000 + Math.floor(Math.random() * 20000);
+  const app = spawn(process.execPath, [path.join(ROOT, "server", "main.js")], { cwd: ROOT, env: { ...process.env, CLOSET_HOME: home, PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = ""; app.stdout.on("data", (d) => (out += d)); app.stderr.on("data", (d) => (out += d));
+  const up = await until(async () => out.includes("Closet is running"), 10000);
+  ok(up, `the app starts (${out.slice(0, 300)})`);
+  const get = (p, headers = {}, host = "127.0.0.1") => new Promise((done) => {
+    const q = http.request({ host, port, path: p, headers }, (r) => { let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => done({ status: r.statusCode, type: r.headers["content-type"], body: b, headers: r.headers })); });
+    q.on("error", (e) => done({ status: 0, body: e.message })); q.end();
+  });
+  const page = await get("/");
+  ok(page.status === 200 && /<title>Closet<\/title>/.test(page.body), "the site opens");
+  ok((await get("/app.js")).type.startsWith("text/javascript") && (await get("/logic.js")).status === 200, "the site's code is served as it is (no build step)");
+  ok((await get("/..%2fserver%2fsettings.js")).status === 404 && (await get("/../package.json")).status === 404, "nothing outside web/ is served");
+  ok((await get("/", { host: "evil.example" })).status === 403, "a page reaching this computer under another name is refused (DNS rebinding)");
+  const qr = await get("/api/qr?u=" + encodeURIComponent("http://localhost/#item/it_1"));
+  ok(qr.status === 200 && qr.body.startsWith("<svg"), "QR codes are drawn by the server");
+  const ph = JSON.parse((await get("/api/phone")).body);
+  ok(ph.here === "computer", "this computer sees the phone section");
+  ok(fs.existsSync(path.join(home, "config.json")) || ph.on === false, "the phone key is made on first start");
+  const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address;
+  if (lan && ph.on) {
+    const key = new URL(ph.url).searchParams.get("key");
+    ok(ph.url.startsWith(`http://${lan}:${port}/pair?key=`) && key.length >= 32, "the phone link points at this computer's Wi-Fi address");
+    ok((await get("/", {}, lan)).status === 401 && (await get("/api/closet", {}, lan)).status === 401, "from the network: nothing without the phone link");
+    ok((await get("/pair?key=wrong", {}, lan)).status === 403, "a wrong key is refused");
+    const pair = await get(`/pair?key=${key}`, {}, lan);
+    const cookie = String(pair.headers["set-cookie"] || "").split(";")[0];
+    ok(pair.status === 302 && /HttpOnly/.test(pair.headers["set-cookie"]) && cookie.startsWith("closet_key="), "the phone link signs the phone in with a cookie");
+    ok((await get("/api/closet", { cookie }, lan)).status === 200, "…and the phone can use the Closet");
+    ok(JSON.parse((await get("/api/phone", { cookie }, lan)).body).url === undefined, "a phone never sees the phone link itself");
+  } else console.log("(no Wi-Fi address here: the phone checks were skipped)");
+  app.kill("SIGTERM");
+  await until(async () => app.exitCode !== null || app.signalCode !== null, 5000);
+}
+
+// ------------------------------------------------------------------ the posting helper, against a stand-in sell page
+if (process.env.CLOSET_SKIP_BROWSER !== "1") {
+  let full = true;
+  const FORM = () => `<!doctype html><title>Sell</title><form id="f" onsubmit="event.preventDefault(); location.href='/listings/4242'">
+    <input type="file" id="ph" multiple style="display:none">
+    <label for="t">Title</label><input id="t" name="title">
+    <label for="d">Description</label><textarea id="d" name="description"></textarea>
+    <label for="p">Price</label><input id="p" name="price">
+    <label for="b">Designer</label><input id="b" name="designer">
+    <label for="s">Size</label><select id="s"><option>S</option><option>M</option><option>L</option></select>
+    ${full ? `<label for="cat">Category</label><input id="cat" name="category"><label for="col">Color</label><input id="col" name="color">` : ""}
+    <label for="c">Condition</label><select id="c"><option>New/Never Worn</option><option>Gently Used</option><option>Used</option></select>
+    <button type="submit">Publish</button></form>
+    <script>document.getElementById('ph').onchange = (e) => { window.files = e.target.files.length; };</script>`;
+  const site = http.createServer((req, res) => {
+    if (req.url.startsWith("/sell/new")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(FORM()); }
+    if (req.url.startsWith("/listings/")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title>listed"); }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => site.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${site.address().port}`;
+  const photo = path.join(TMP, "p.jpg"); fs.writeFileSync(photo, JPG);
+  const it = applyFill(blankItem({ id: "it_x", serial: "LB-26-0009", at: AT }), FILL, AT); it.photos = [{ id: "ph_x" }];
+  const runHelper = (mode) => new Promise((done) => {
+    const jf = path.join(TMP, `job-${mode}.json`);
+    fs.writeFileSync(jf, JSON.stringify({ platform: "grailed", mode, listing: listingFor("grailed", it), photos: [photo], headless: true, base, listingRe: "/listings/\\d+$", profile: path.join(TMP, "profile-" + mode) }));
+    const env = { ...process.env };
+    if (!env.CLOSET_BROWSER && fs.existsSync("/opt/pw-browsers/chromium")) env.CLOSET_BROWSER = "/opt/pw-browsers/chromium"; // a cloud container's browser
+    env.CLOSET_NO_SANDBOX = "1"; // only a local stand-in page is opened; root containers and CI runners can't start the sandbox
+    const p = spawn(process.execPath, [path.join(ROOT, "server", "post.mjs"), jf], { cwd: ROOT, env });
+    let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
+    p.on("close", () => done(out.trim().split("\n").map((l) => { try { return JSON.parse(l); } catch { return { raw: l }; } })));
+  });
+  const auto = await runHelper("auto");
+  const review = auto.find((m) => m.filled);
+  ok(review && ["photos", "title", "description", "price", "brand", "size", "condition", "category", "color"].every((k) => review.filled.includes(k)), `auto: every field found and filled (${JSON.stringify(review?.missed || auto)})`);
+  ok(auto.at(-1)?.state === "live" && /\/listings\/4242$/.test(auto.at(-1).url), `auto: pressed Publish and sent back the listing link (${JSON.stringify(auto.slice(-2))})`);
+  const assist = await runHelper("assist");
+  ok(assist.some((m) => m.state === "review") && assist.at(-1)?.state === "error", "assist: fills, waits for you, never presses Post itself");
+  full = false; // a form where the category can't be found
+  const partial = await runHelper("auto");
+  ok(partial.some((m) => m.state === "review" && m.missed?.includes("category")) && partial.at(-1)?.state !== "live", "auto: a field it can't find stops it, and you finish the post");
+  site.close();
+}
+
+fs.rmSync(TMP, { recursive: true, force: true });
+console.log(`closet: ${pass}/${pass + fail} passed`);
+process.exit(fail ? 1 : 0);

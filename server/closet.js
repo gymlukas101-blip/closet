@@ -1,0 +1,427 @@
+// 👕 Closet: the clothing inventory's server side. The site is web/closet/ (served at /closet/); rules shared with it are
+// in web/logic.js; shapes in README.md; research in docs/RESEARCH.md.
+//
+// Storage (the Closet's own folder, server/paths.js): closet.json (written only here, whole, through a temporary file)
+// and photos/:
+//   <photo id>.jpg (as taken, at most 2048 px, resized by the site), <id>-cut.png (background removed), <id>-studio.jpg
+//   (the cut-out on soft white: what the marketplaces get). That folder is outside the code and never committed.
+//
+// Routes (this PC's app or a paired phone; the phone key is checked in server.js before this runs):
+//   GET    /api/closet                          everything the site shows
+//   GET    /api/closet/events                   the same, pushed on every change (Server-Sent Events)
+//   GET    /api/closet/photo/<file>             a photo
+//   GET    /api/closet/export.csv               every item as a spreadsheet (for a cross-lister or your records)
+//   POST   /api/closet/items                    a new item with its serial number
+//   PATCH  /api/closet/items/<id>               your edits (web/logic.js applyEdit)
+//   DELETE /api/closet/items/<id>
+//   POST   /api/closet/items/<id>/photos        one photo (body: the JPEG/PNG/WebP bytes); the cut-out follows
+//   DELETE /api/closet/items/<id>/photos/<pid>
+//   POST   /api/closet/items/<id>/photos/<pid>/cut   remove the background again
+//   POST   /api/closet/items/<id>/fill          Claude fills in the listing and researches the price (takes ~30-90 s)
+//   POST   /api/closet/items/<id>/publish {platforms?}   post (see "Posting" below)
+//   POST   /api/closet/items/<id>/sold {where, price?}   you sold it (also found by itself from sale e-mails)
+//   POST   /api/closet/items/<id>/platform/<p> {state: live|removed|off, url?}   what you did yourself on a marketplace
+//   POST   /api/closet/items/<id>/open/<p>      open your listing in the helper's signed-in window (to take it down)
+//   POST   /api/closet/settings {prefix?, modes?, autoFill?}
+//   POST   /api/closet/signin/<p>               a sign-in window for that marketplace (on this computer)
+//   POST   /api/closet/mail/check               read sale e-mails now
+//   POST   /api/closet/unmatched/<mailId> {itemId | dismiss}   a sale e-mail it couldn't match by itself
+// Every POST/PATCH/DELETE needs a JSON (or image) content type, so another web page can't send one without a CORS
+// preflight (never answered), and an Origin, if sent, must be this server.
+//
+// Posting (per marketplace, settings.modes):
+//   assist (default for Depop and Grailed): server/post.mjs opens the sell form in your signed-in browser on
+//     this computer, uploads the photos and fills in what it finds; you check it and press Post; the listing link
+//     comes back by itself.
+//   auto (Depop, Grailed; opt-in): the same, and it presses Post when every field was found. Against the spirit of
+//     the marketplaces' rules on bots; your account, your call (docs/RESEARCH.md).
+//   kit (Vinted's only mode: its October 2026 terms ban third-party listing apps): the site gives you the text to
+//     copy and the photos to save, opens Vinted, and you paste the listing link back.
+// Sold anywhere → the item is sold, and every other live listing turns "Take down" until you confirm it's down.
+import { STATE, browserDir } from "./paths.js";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, statusFromPlatforms,
+  totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL } from "../web/logic.js";
+import { createCutout } from "./cutout.js";
+import { createClosetAI, aiError, MODEL } from "./ai.js";
+import { createClosetMail } from "./mail.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
+const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
+const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
+const id = (p) => p + crypto.randomBytes(6).toString("hex");
+
+export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
+  ai = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
+  canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY), now = () => new Date() } = {}) {
+  const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
+  const JOBS = path.join(STATE, "jobs");
+  fs.mkdirSync(PHOTOS, { recursive: true });
+  let st = load();
+  const cut = cutout || createCutout({ readCfg, log });
+  // CLOSET_AI_STUB (tests and screenshots only): a JSON file with a ready-made fill, returned after 4 s instead of asking Claude
+  const brain = ai || (process.env.CLOSET_AI_STUB ? { ready: () => true, fill: async () => { await new Promise((r) => setTimeout(r, 4000)); return { fill: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB, "utf8")), usage: { input: 0, output: 0, searches: 0 }, model: "stub" }; } }
+    : createClosetAI({ readCfg }));
+  const sse = new Set();
+  let saveT = null, pushT = null, mailStatus = { state: "off", msg: "" };
+  const queue = []; let running = null; // posting jobs: { itemId, platform, mode }
+  const filling = new Set();
+
+  function load() {
+    let s = null;
+    try { s = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
+    if (!s || typeof s !== "object" || !Array.isArray(s.items)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
+    s.settings = { prefix: "LB", modes: { ...DEFAULT_MODES }, autoFill: true, ...s.settings };
+    s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
+    for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
+    s.unmatched ||= []; s.seenMail ||= [];
+    // a helper that was running when the server stopped is gone: its "posting" is a failed try now
+    for (const it of s.items) for (const p of PLATFORMS) if (["posting", "queued"].includes(it.platforms[p]?.state)) { it.platforms[p].state = "error"; it.platforms[p].msg = "Stopped when the Closet restarted. Post again."; }
+    return s;
+  }
+  function save() {
+    clearTimeout(saveT);
+    saveT = setTimeout(() => {
+      const tmp = FILE + ".tmp";
+      try { fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, FILE); } catch (e) { log("save failed", e.message); }
+    }, 80);
+  }
+  function changed() { save(); clearTimeout(pushT); pushT = setTimeout(push, 60); }
+  function push() { const s = "event: state\ndata: " + JSON.stringify(view()) + "\n\n"; for (const r of sse) { try { r.write(s); } catch { sse.delete(r); } } }
+  const flush = () => { clearTimeout(saveT); try { fs.writeFileSync(FILE, JSON.stringify(st, null, 1)); } catch {} };
+
+  function signedIn(p) { return fs.existsSync(path.join(browserDir(p), "account.json")); }
+  function view() {
+    const c = cut.info();
+    return {
+      items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
+      info: {
+        ai: { ready: brain.ready(), model: MODEL }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
+        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) }])),
+        posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
+      },
+    };
+  }
+  const find = (iid) => st.items.find((x) => x.id === iid);
+  function put(it) { const i = st.items.findIndex((x) => x.id === it.id); if (i >= 0) st.items[i] = it; changed(); return it; }
+  function logTo(it, what) { it.log.push({ at: now().toISOString(), what }); if (it.log.length > 60) it.log.splice(0, it.log.length - 60); }
+  const photoPath = (pid, kind = "") => path.join(PHOTOS, pid + kind);
+  const postPhoto = (p) => (fs.existsSync(photoPath(p.id, "-studio.jpg")) ? photoPath(p.id, "-studio.jpg") : photoPath(p.id, ".jpg"));
+
+  // ---------------------------------------------------------------- photos
+  function sniff(buf) {
+    if (buf[0] === 0xff && buf[1] === 0xd8) return "jpg";
+    if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+    if (buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP") return "webp";
+    return null;
+  }
+  async function addPhoto(it, buf) {
+    const kind = sniff(buf);
+    if (!kind) throw Object.assign(new Error("That isn't a JPEG, PNG or WebP photo."), { status: 415 });
+    if (it.photos.length >= MAX_PHOTOS) throw Object.assign(new Error(`Up to ${MAX_PHOTOS} photos an item.`), { status: 409 });
+    const pid = id("ph_");
+    let jpg = buf;
+    if (kind !== "jpg") { const sharp = await cut.sharpOnly(); if (sharp) jpg = await sharp(buf).flatten({ background: "#ffffff" }).jpeg({ quality: 90 }).toBuffer(); }
+    fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
+    it.photos.push({ id: pid, cut: "working", kind: jpg === buf ? kind : "jpg" });
+    if (!it.cover) it.cover = pid;
+    it.updated = now().toISOString();
+    put(it);
+    cutLater(it.id, pid);
+    return pid;
+  }
+  async function cutLater(iid, pid) {
+    const r = await cut.cut(photoPath(pid, ".jpg"), photoPath(pid)).catch((e) => ({ ok: false, msg: e.message }));
+    const it = find(iid); if (!it) return;
+    const p = it.photos.find((x) => x.id === pid); if (!p) return;
+    p.cut = r.ok ? true : false; p.cutMsg = r.ok ? "" : r.msg; p.v = Date.now();
+    put(it);
+  }
+  function dropPhoto(it, pid) {
+    const i = it.photos.findIndex((p) => p.id === pid);
+    if (i < 0) return false;
+    it.photos.splice(i, 1);
+    for (const k of [".jpg", "-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(pid, k), { force: true });
+    if (it.cover === pid) it.cover = it.photos[0]?.id || null;
+    if (it.status === "ready" && !readyCheck(it).ok) it.status = "draft";
+    put(it); return true;
+  }
+
+  // ---------------------------------------------------------------- Claude
+  async function fill(iid) {
+    const it0 = find(iid);
+    if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
+    if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
+    if (filling.has(iid)) return;
+    filling.add(iid);
+    it0.ai = { ...it0.ai, state: "working", msg: "", at: now().toISOString() }; put(it0);
+    try {
+      // the original photos: labels and tags read best before the cut-out
+      const photos = it0.photos.map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg" }));
+      const hint = {}; for (const k of it0.edited) hint[k] = it0[k];
+      const r = await brain.fill(photos, hint);
+      const it = find(iid); if (!it) return;
+      put(applyFill(it, r.fill, now().toISOString()));
+      log(`filled ${it.serial} (${r.usage.input} in, ${r.usage.output} out, ${r.usage.searches} searches)`);
+    } catch (e) {
+      const it = find(iid); if (!it) return;
+      it.ai = { ...it.ai, state: "error", msg: aiError(e), at: now().toISOString() }; put(it);
+    } finally { filling.delete(iid); }
+  }
+
+  // ---------------------------------------------------------------- posting
+  function publish(it, which) {
+    const chk = readyCheck(it);
+    if (!chk.ok) throw Object.assign(new Error("Still needs " + chk.miss.join(", ") + "."), { status: 409 });
+    if (it.status === "sold" || it.status === "archived") throw Object.assign(new Error("This item is " + it.status + "."), { status: 409 });
+    const list = (Array.isArray(which) && which.length ? which : PLATFORMS).filter((p) => PLATFORMS.includes(p));
+    const out = [];
+    for (const p of list) {
+      const s = it.platforms[p];
+      if (["live", "posting", "queued", "sold"].includes(s.state)) continue;
+      const mode = st.settings.modes[p];
+      if (mode === "kit") { Object.assign(s, { state: "review", msg: "Copy kit ready: copy, open " + PLATFORM[p].name + ", paste, then paste the listing link here.", at: now().toISOString() }); out.push(p); continue; }
+      if (!canShowWindows()) { Object.assign(s, { state: "needs", msg: "Posting opens a browser on your computer: run the Closet there and post again, or use the copy kit.", at: now().toISOString() }); out.push(p); continue; }
+      if (!signedIn(p)) { Object.assign(s, { state: "needs", msg: `Sign in to ${PLATFORM[p].name} first (Closet settings › Sign in).`, at: now().toISOString() }); out.push(p); continue; }
+      Object.assign(s, { state: "queued", msg: "", at: now().toISOString() });
+      queue.push({ itemId: it.id, platform: p, mode });
+      out.push(p);
+    }
+    logTo(it, "Posting to " + out.map((p) => PLATFORM[p].name).join(", "));
+    put(it);
+    next();
+    return out;
+  }
+  function next() {
+    if (running || !queue.length) return;
+    const job = queue.shift();
+    const it = find(job.itemId);
+    if (!it || (job.mode !== "open" && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
+    running = job;
+    const listing = listingFor(job.platform, it);
+    const photos = orderedPhotos(it).slice(0, PLATFORM[job.platform].photos).map(postPhoto);
+    fs.mkdirSync(JOBS, { recursive: true });
+    const jf = path.join(JOBS, `${it.id}-${job.platform}.json`);
+    fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url }));
+    set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
+    const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let buf = "", last = null;
+    child.stdout.on("data", (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        last = m; onStep(job, m);
+      }
+    });
+    child.stderr.on("data", () => {});
+    child.on("error", (e) => { last = { state: "error", msg: e.message }; });
+    child.on("close", () => {
+      fs.rmSync(jf, { force: true });
+      if (!last || !["live", "needs", "error", "closed"].includes(last.state)) onStep(job, { state: "error", msg: "The helper stopped." });
+      running = null;
+      setTimeout(next, job.mode === "auto" ? 30_000 + Math.random() * 30_000 : 500); // auto: never faster than a person
+    });
+  }
+  function set(iid, p, patch) { const it = find(iid); if (!it) return null; Object.assign(it.platforms[p], patch, { at: now().toISOString() }); put(it); return it; }
+  function onStep(job, m) {
+    const it = find(job.itemId); if (!it) return;
+    const s = it.platforms[job.platform];
+    if (job.mode === "open") return; // only showed you a page
+    if (m.state === "live") {
+      Object.assign(s, { state: "live", url: m.url || s.url, ref: refOf(job.platform, m.url) || s.ref, msg: "", at: now().toISOString() });
+      if (it.status === "sold") { s.state = "delist"; s.msg = `Sold on ${PLATFORM[it.sold.where]?.name}: take this one down`; }
+      logTo(it, "Live on " + PLATFORM[job.platform].name);
+      it.status = statusFromPlatforms(it);
+    } else if (m.state === "review" || m.state === "posting") Object.assign(s, { state: m.state, msg: m.msg || "" });
+    else if (m.state === "needs") Object.assign(s, { state: "needs", msg: m.msg || "Needs you." });
+    else if (m.state === "closed") Object.assign(s, { state: "off", msg: "" });
+    else if (m.state === "error") Object.assign(s, { state: "error", msg: m.msg || "Failed." });
+    s.at = now().toISOString();
+    put(it);
+  }
+  const refOf = (p, url) => { const m = String(url || "").match(p === "depop" ? /\/products\/([^/?#]+)/ : /\/(?:listings|items)\/(\d+)/); return m ? m[1] : ""; };
+
+  // ---------------------------------------------------------------- selling
+  function sold(it, where, price, how) {
+    const r = markSold(it, where, price, now().toISOString());
+    if (!r.changed) return it;
+    if (how) logTo(r.item, how);
+    // a queued post for it is dropped
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id) queue.splice(i, 1);
+    return put(r.item);
+  }
+  async function onSale(sale) {
+    if (st.seenMail.includes(sale.mailId)) return;
+    st.seenMail.push(sale.mailId); if (st.seenMail.length > 500) st.seenMail.splice(0, st.seenMail.length - 500);
+    const m = matchSale(st.items, sale);
+    if (m.item) sold(m.item, sale.where, sale.price, `Found the ${PLATFORM[sale.where].name} sale e-mail (matched by ${m.how})`);
+    else {
+      st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, candidates: m.candidates || [] });
+      st.unmatched = st.unmatched.slice(0, 30);
+    }
+    changed();
+  }
+  const mail = mailFactory({
+    readCfg, getMark: () => st.mailMark, setMark: (m) => { st.mailMark = m; save(); }, onSale,
+    onStatus: (s) => { const was = JSON.stringify(mailStatus); mailStatus = s; if (JSON.stringify(s) !== was) changed(); },
+  });
+
+  // ---------------------------------------------------------------- CSV
+  function csv() {
+    const cols = ["serial", "status", "title", "brand", "category", "subcategory", "size", "color", "material", "origin", "condition", "era", "price", "estimate_low", "estimate_high", "cost",
+      "depop", "grailed", "vinted", "sold_on", "sold_price", "sold_net", "sold_at", "added", "description", "tags", "photo_1"];
+    // quoted when needed; a text cell that starts like a formula gets a ' so a spreadsheet never runs it (titles come from the web)
+    const q = (v) => { let s = v == null ? "" : String(v); if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const rows = st.items.map((it) => [it.serial, it.status, it.title, it.brand, CATEGORY_LABEL[it.category], it.subcategory, it.size, it.color, it.material, it.origin,
+      CONDITION_LABEL[it.condition], it.era, it.price, it.estimate?.low, it.estimate?.high, it.cost,
+      it.platforms.depop.url || it.platforms.depop.state, it.platforms.grailed.url || it.platforms.grailed.state, it.platforms.vinted.url || it.platforms.vinted.state,
+      it.sold?.where, it.sold?.price, it.sold?.net, it.sold?.at, it.at, it.description, it.tags.join(" "), orderedPhotos(it)[0] ? `/api/closet/photo/${orderedPhotos(it)[0].id}.jpg` : ""].map(q).join(","));
+    return [cols.join(","), ...rows].join("\r\n") + "\r\n";
+  }
+
+  // ---------------------------------------------------------------- HTTP
+  function readRaw(req, max) {
+    return new Promise((ok, bad) => {
+      const chunks = []; let n = 0;
+      req.on("data", (c) => { n += c.length; if (n > max) { bad(Object.assign(new Error("Too big (max " + Math.round(max / 1048576) + " MB)."), { status: 413 })); req.destroy(); } else chunks.push(c); });
+      req.on("end", () => ok(Buffer.concat(chunks))); req.on("error", bad);
+    });
+  }
+  async function json(req) { const b = await readRaw(req, 256 * 1024); if (!b.length) return {}; try { return JSON.parse(b.toString("utf8")); } catch { throw Object.assign(new Error("Bad JSON."), { status: 400 }); } }
+
+  async function handle(req, res, parts) {
+    const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(obj)); };
+    const fail = (e) => send(e.status || 400, { ok: false, error: e.message });
+    try {
+      const [, , a, b, c, d, e2] = parts; // api closet a b c d
+      if (req.method === "GET") {
+        if (!a) return send(200, { ok: true, ...view() });
+        if (a === "events") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
+          res.write("retry: 2000\nevent: state\ndata: " + JSON.stringify(view()) + "\n\n");
+          sse.add(res);
+          const ka = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 25000);
+          req.on("close", () => { clearInterval(ka); sse.delete(res); });
+          return;
+        }
+        if (a === "photo" && /^ph_[a-f0-9]{12}(\.jpg|-cut\.png|-studio\.jpg)$/.test(b || "")) {
+          const f = path.join(PHOTOS, b);
+          if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+          res.writeHead(200, { "content-type": b.endsWith(".png") ? "image/png" : "image/jpeg", "cache-control": "private, max-age=31536000, immutable" });
+          return fs.createReadStream(f).pipe(res);
+        }
+        if (a === "export.csv") { res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=closet.csv" }); return res.end("﻿" + csv()); }
+        return send(404, { ok: false, error: "not found" });
+      }
+      // writes: a JSON or image body only (forces a CORS preflight on other sites' pages), and a matching Origin
+      const ct = String(req.headers["content-type"] || "");
+      const isPhoto = a === "items" && c === "photos" && !d && req.method === "POST";
+      if (isPhoto ? !/^image\/(jpeg|png|webp)\b/i.test(ct) : !/^application\/json\b/i.test(ct)) return send(415, { ok: false, error: isPhoto ? "Send the photo as image/jpeg, png or webp." : "Send JSON." });
+      if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) return send(403, { ok: false, error: "only from the Closet site" });
+
+      if (a === "items" && !b && req.method === "POST") {
+        if (st.items.length >= MAX_ITEMS) return send(409, { ok: false, error: "The closet is full." });
+        st.seq += 1;
+        const it = blankItem({ id: id("it_"), serial: serialOf(st.settings.prefix, st.seq, now()), at: now().toISOString() });
+        st.items.unshift(it); changed();
+        return send(200, { ok: true, item: it });
+      }
+      if (a === "settings" && req.method === "POST") {
+        const body = await json(req);
+        if (body.prefix !== undefined) { const p = String(body.prefix).toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4); if (!p) return send(400, { ok: false, error: "The prefix is 1-4 letters." }); st.settings.prefix = p; }
+        if (body.modes && typeof body.modes === "object") for (const [p, m] of Object.entries(body.modes)) {
+          if (!PLATFORMS.includes(p) || !MODES[p].includes(m)) return send(400, { ok: false, error: `${PLATFORM[p]?.name || p} can't post in "${m}" mode.` });
+          st.settings.modes[p] = m;
+        }
+        if (body.autoFill !== undefined) st.settings.autoFill = !!body.autoFill;
+        changed(); return send(200, { ok: true, settings: st.settings });
+      }
+      if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
+        if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
+        const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+        child.stdout.on("data", () => {}); child.on("close", () => changed());
+        return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there, then close it.` });
+      }
+      if (a === "mail" && b === "check" && req.method === "POST") { const r = await mail.check(); return send(200, { ok: true, ...r, mail: mailStatus }); }
+      if (a === "unmatched" && b && req.method === "POST") {
+        const body = await json(req);
+        const u = st.unmatched.find((x) => x.id === decodeURIComponent(b));
+        if (!u) return send(404, { ok: false, error: "Already handled." });
+        if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, "Matched a sale e-mail by hand"); }
+        st.unmatched = st.unmatched.filter((x) => x !== u); changed();
+        return send(200, { ok: true });
+      }
+      if (a !== "items" || !b) return send(404, { ok: false, error: "not found" });
+      const it = find(b);
+      if (!it) return send(404, { ok: false, error: "No such item." });
+
+      if (!c && req.method === "PATCH") {
+        const r = applyEdit(it, await json(req), now().toISOString());
+        if (!r.ok) return send(400, r);
+        if (r.changed.length) logTo(r.item, "Edited " + r.changed.join(", "));
+        return send(200, { ok: true, item: put(r.item) });
+      }
+      if (!c && req.method === "DELETE") {
+        for (const p of it.photos) for (const k of [".jpg", "-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(p.id, k), { force: true });
+        st.items = st.items.filter((x) => x !== it); changed();
+        return send(200, { ok: true });
+      }
+      if (c === "photos" && !d && req.method === "POST") {
+        const pid = await addPhoto(it, await readRaw(req, MAX_PHOTO));
+        return send(200, { ok: true, photo: pid });
+      }
+      if (c === "photos" && d && !e2 && req.method === "DELETE") return send(dropPhoto(it, d) ? 200 : 404, { ok: true });
+      if (c === "photos" && d && e2 === "cut" && req.method === "POST") {
+        const p = it.photos.find((x) => x.id === d); if (!p) return send(404, { ok: false, error: "No such photo." });
+        p.cut = "working"; put(it); cutLater(it.id, d); return send(200, { ok: true });
+      }
+      if (c === "fill" && req.method === "POST") {
+        if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
+        fill(it.id).catch(() => {});
+        return send(202, { ok: true });
+      }
+      if (c === "publish" && req.method === "POST") { const body = await json(req); return send(200, { ok: true, platforms: publish(it, body.platforms) }); }
+      if (c === "sold" && req.method === "POST") {
+        const body = await json(req);
+        if (!PLATFORMS.includes(body.where) && body.where !== "elsewhere") return send(400, { ok: false, error: "Where did it sell?" });
+        return send(200, { ok: true, item: sold(it, body.where, body.price, "Marked sold by you") });
+      }
+      if (c === "platform" && PLATFORMS.includes(d) && req.method === "POST") {
+        const body = await json(req), s = it.platforms[d];
+        if (body.state === "live") {
+          const url = String(body.url || "").trim();
+          if (url && !/^https:\/\/([a-z0-9-]+\.)*(depop|grailed|vinted)\.[a-z.]+\//i.test(url)) return send(400, { ok: false, error: "Paste the link to your listing on " + PLATFORM[d].name + "." });
+          Object.assign(s, { state: it.status === "sold" ? "delist" : "live", url: url || s.url, ref: refOf(d, url) || s.ref, msg: "" });
+          logTo(it, "Live on " + PLATFORM[d].name + " (added by you)");
+        } else if (body.state === "removed") { Object.assign(s, { state: "removed", msg: "" }); logTo(it, "Taken down on " + PLATFORM[d].name); }
+        else if (body.state === "off") { Object.assign(s, { state: "off", msg: "" }); for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id && queue[i].platform === d) queue.splice(i, 1); }
+        else return send(400, { ok: false, error: "state is live, removed or off" });
+        s.at = now().toISOString();
+        it.status = statusFromPlatforms(it);
+        return send(200, { ok: true, item: put(it) });
+      }
+      if (c === "open" && PLATFORMS.includes(d) && req.method === "POST") {
+        const url = it.platforms[d].url;
+        if (!url) return send(409, { ok: false, error: "No link saved for that listing." });
+        if (!canShowWindows()) return send(409, { ok: false, error: "Open the link on your phone instead.", url });
+        queue.unshift({ itemId: it.id, platform: d, mode: "open", url }); next();
+        return send(200, { ok: true });
+      }
+      return send(404, { ok: false, error: "not found" });
+    } catch (e) { return fail(e); }
+  }
+
+  return {
+    handle, view, flush,
+    start() { mail.start(); },
+    checkMail() { return mail.check().catch(() => {}); },
+    stop() { mail.stop(); flush(); for (const r of sse) try { r.end(); } catch {} },
+    _test: { st: () => st, fill, onSale, publish, onStep, netOf },
+  };
+}

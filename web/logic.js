@@ -1,0 +1,333 @@
+// 👕 Closet: the clothing inventory's shared rules. Pure: no DOM, no I/O.
+// Used by the site (web/app.js), the server (server/closet.js), the posting helper (server/post.mjs)
+// and tests/closet.mjs. Research behind the fees, limits and platform notes: docs/RESEARCH.md (December 2026).
+// Shapes: README.md.
+//
+// An item:
+//   { id, serial ("LB-26-0007"), at (ISO), updated (ISO), status: draft|ready|listed|sold|archived,
+//     title, description, brand, category, subcategory, gender, size, color, material, origin (country), condition,
+//     era, tags: [], measurements: "", cost (what you paid, $ or null), price ($ or null), floor ($ or null),
+//     estimate: { low, mid, high, confidence, why, comps: [{ title, price, where, sold, url }], at } | null,
+//     photos: [{ id, w, h, cut (bool) }], cover (photo id),
+//     edited: [field names the user changed by hand: a new AI fill never overwrites them],
+//     ai: { state: idle|working|done|error, at, msg, notes },
+//     platforms: { depop|grailed|vinted: { state, url, ref, at, msg } },
+//     sold: { where, price, at, net } | null,
+//     log: [{ at, what }] }
+
+export const PLATFORMS = ["depop", "grailed", "vinted"];
+export const PLATFORM = {
+  depop: { name: "Depop", color: "#ff2300", photos: 8, title: 0, desc: 1000, tags: 5, sell: "https://www.depop.com/products/create/" },
+  grailed: { name: "Grailed", color: "#111111", photos: 20, title: 60, desc: 5000, tags: 0, sell: "https://www.grailed.com/sell/new" },
+  vinted: { name: "Vinted", color: "#007782", photos: 20, title: 100, desc: 2000, tags: 0, sell: "https://www.vinted.com/items/new" },
+};
+
+// a platform's listing state for one item
+//   off: not posting there   queued: waiting its turn   posting: the helper is filling the form   review: the form is
+//   filled and waits for you to press Post (assist mode)   live: listed   sold: sold there   delist: to take down
+//   (sold elsewhere)   removed: taken down   error: the last try failed (msg says why)   needs: needs you (sign in, a check)
+export const PSTATES = ["off", "queued", "posting", "review", "live", "sold", "delist", "removed", "error", "needs"];
+export const PSTATE_LABEL = { off: "Off", queued: "Queued", posting: "Posting…", review: "Press Post", live: "Live", sold: "Sold",
+  delist: "Taking down…", removed: "Taken down", error: "Failed", needs: "Needs you" };
+export const STATUSES = ["draft", "ready", "listed", "sold", "archived"];
+export const STATUS_LABEL = { draft: "Draft", ready: "Ready", listed: "Listed", sold: "Sold", archived: "Archived" };
+
+export const CATEGORIES = ["tops", "bottoms", "outerwear", "knitwear", "dresses", "footwear", "accessories", "bags", "activewear", "other"];
+export const CATEGORY_LABEL = { tops: "Tops", bottoms: "Bottoms", outerwear: "Outerwear", knitwear: "Knitwear", dresses: "Dresses & skirts",
+  footwear: "Footwear", accessories: "Accessories", bags: "Bags", activewear: "Activewear", other: "Other" };
+export const CONDITIONS = ["new_with_tags", "new_without_tags", "like_new", "good", "fair"];
+export const CONDITION_LABEL = { new_with_tags: "New with tags", new_without_tags: "New, no tags", like_new: "Like new", good: "Good", fair: "Fair" };
+export const GENDERS = ["menswear", "womenswear", "unisex", "kids"];
+
+// each platform's own words for a condition (what its form offers)
+export const CONDITION_MAP = {
+  depop: { new_with_tags: "Brand new", new_without_tags: "Like new", like_new: "Like new", good: "Used - Excellent", fair: "Used - Good" },
+  grailed: { new_with_tags: "New/Never Worn", new_without_tags: "New/Never Worn", like_new: "Gently Used", good: "Used", fair: "Very Worn" },
+  vinted: { new_with_tags: "New with tags", new_without_tags: "New without tags", like_new: "Very good", good: "Good", fair: "Satisfactory" },
+};
+
+// US seller fees, checked December 2026 (docs/RESEARCH.md). pct is a share of the sale price; fixed is dollars.
+// Depop: no selling fee in the US since 2024, payment processing 3.3% + $0.45. Grailed (US, since May 20, 2026): 6%
+// commission (at least $1.99) under $120, 9% from $120, plus processing 3.49% + $0.49. Vinted: the buyer pays the
+// fees; the seller gets the full price. Sources: docs/RESEARCH.md.
+export const FEES = {
+  depop: { pct: 0.033, fixed: 0.45, note: "3.3% + $0.45 processing; no selling fee in the US" },
+  grailed: { pct: 0.0349, fixed: 0.49, commission: (p) => (p >= 120 ? p * 0.09 : Math.max(1.99, p * 0.06)),
+    note: "6% commission under $120 (at least $1.99), 9% from $120, plus 3.49% + $0.49 processing" },
+  vinted: { pct: 0, fixed: 0, note: "Buyer pays the fees; you get the full price" },
+};
+const money = (n) => Math.round(n * 100) / 100;
+export function netOf(platform, price) {
+  const f = FEES[platform], p = Number(price);
+  if (!f || !Number.isFinite(p) || p <= 0) return null;
+  return Math.max(0, money(p - (f.commission ? f.commission(p) : 0) - p * f.pct - f.fixed));
+}
+
+// ------------------------------------------------------------------ serial numbers
+// <PREFIX>-<YY>-<NNNN>: the prefix (2-4 letters, default LB), the year it was added and a running number that never
+// repeats (the counter only grows, deleted items keep theirs). Printed on the label as a QR code with the item's link.
+export function serialOf(prefix, seq, date = new Date()) {
+  const p = String(prefix || "LB").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4) || "LB";
+  const yy = String(date.getFullYear()).slice(-2);
+  return `${p}-${yy}-${String(Math.max(1, Math.floor(seq))).padStart(4, "0")}`;
+}
+export const SERIAL_RE = /^[A-Z]{1,4}-\d{2}-\d{4,}$/;
+
+// ------------------------------------------------------------------ items
+export const TEXT_FIELDS = ["title", "description", "brand", "subcategory", "size", "color", "material", "origin", "era", "measurements"];
+export const LIMITS = { title: 100, description: 4000, brand: 60, subcategory: 60, size: 40, color: 40, material: 120, origin: 60,
+  era: 40, measurements: 400, tag: 30, tags: 12 };
+export const AI_FIELDS = [...TEXT_FIELDS, "category", "gender", "condition", "tags", "price"];
+
+export function blankItem({ id, serial, at = new Date().toISOString() }) {
+  return {
+    id, serial, at, updated: at, status: "draft",
+    title: "", description: "", brand: "", category: "other", subcategory: "", gender: "unisex", size: "", color: "", material: "",
+    origin: "", condition: "good", era: "", tags: [], measurements: "", cost: null, price: null, floor: null, estimate: null,
+    photos: [], cover: null, edited: [], ai: { state: "idle", at: null, msg: "", notes: "" },
+    platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { state: "off", url: "", ref: "", at: null, msg: "" }])),
+    sold: null, log: [{ at, what: "Added" }],
+  };
+}
+
+const str = (v, max) => String(v ?? "").replace(/\s+$/g, "").slice(0, max);
+const num = (v) => { if (v === null || v === "" || v === undefined) return null; const n = Number(v); return Number.isFinite(n) && n >= 0 && n < 1e6 ? money(n) : undefined; };
+
+// A change the user typed (PATCH). Returns { ok, item, error }. Only known fields; each checked; changed fields go into edited[].
+export function applyEdit(item, patch, at = new Date().toISOString()) {
+  if (!patch || typeof patch !== "object") return { ok: false, error: "Nothing to change." };
+  const it = structuredClone(item), changed = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (TEXT_FIELDS.includes(k)) { const s = str(v, LIMITS[k]); if (s !== it[k]) { it[k] = s; changed.push(k); } }
+    else if (k === "category") { if (!CATEGORIES.includes(v)) return { ok: false, error: "Unknown category." }; if (v !== it.category) { it.category = v; changed.push(k); } }
+    else if (k === "condition") { if (!CONDITIONS.includes(v)) return { ok: false, error: "Unknown condition." }; if (v !== it.condition) { it.condition = v; changed.push(k); } }
+    else if (k === "gender") { if (!GENDERS.includes(v)) return { ok: false, error: "Unknown department." }; if (v !== it.gender) { it.gender = v; changed.push(k); } }
+    else if (k === "tags") {
+      if (!Array.isArray(v)) return { ok: false, error: "Tags must be a list." };
+      const t = [...new Set(v.map((x) => str(x, LIMITS.tag).replace(/^#/, "").trim().toLowerCase()).filter(Boolean))].slice(0, LIMITS.tags);
+      if (JSON.stringify(t) !== JSON.stringify(it.tags)) { it.tags = t; changed.push(k); }
+    } else if (k === "price" || k === "cost" || k === "floor") {
+      const n = num(v); if (n === undefined) return { ok: false, error: `${k[0].toUpperCase() + k.slice(1)} must be a number of dollars.` };
+      if (n !== it[k]) { it[k] = n; changed.push(k); }
+    } else if (k === "status") {
+      if (!["draft", "ready", "archived"].includes(v) || it.status === "sold") return { ok: false, error: "That status is set by posting or selling." };
+      if (v !== it.status) { it.status = v; it.log.push({ at, what: STATUS_LABEL[v] }); }
+    } else if (k === "cover") {
+      if (!it.photos.some((p) => p.id === v)) return { ok: false, error: "No such photo." };
+      it.cover = v;
+    } else if (k === "photoOrder") {
+      if (!Array.isArray(v) || v.length !== it.photos.length || !v.every((id) => it.photos.some((p) => p.id === id))) return { ok: false, error: "Photo order must list every photo once." };
+      it.photos = v.map((id) => it.photos.find((p) => p.id === id));
+    } else return { ok: false, error: `Unknown field: ${k}` };
+  }
+  for (const k of changed) if (AI_FIELDS.includes(k) && !it.edited.includes(k)) it.edited.push(k);
+  if (it.status === "draft" && readyCheck(it).ok) it.status = "ready";
+  it.updated = at;
+  return { ok: true, item: it, changed };
+}
+
+// Claude's fill (server/closet.js asks; the shape is FILL_SCHEMA). Fields the user changed by hand stay as they are.
+export function applyFill(item, fill, at = new Date().toISOString()) {
+  const it = structuredClone(item), keep = new Set(it.edited);
+  for (const k of TEXT_FIELDS) if (!keep.has(k) && typeof fill[k] === "string") it[k] = str(fill[k], LIMITS[k]).trim();
+  if (!keep.has("category") && CATEGORIES.includes(fill.category)) it.category = fill.category;
+  if (!keep.has("condition") && CONDITIONS.includes(fill.condition)) it.condition = fill.condition;
+  if (!keep.has("gender") && GENDERS.includes(fill.gender)) it.gender = fill.gender;
+  if (!keep.has("tags") && Array.isArray(fill.tags)) it.tags = [...new Set(fill.tags.map((x) => str(x, LIMITS.tag).replace(/^#/, "").trim().toLowerCase()).filter(Boolean))].slice(0, LIMITS.tags);
+  const lo = num(fill.priceLow), mid = num(fill.priceMid), hi = num(fill.priceHigh);
+  if (mid) {
+    it.estimate = {
+      low: lo ?? mid, mid, high: hi ?? mid, confidence: ["low", "medium", "high"].includes(fill.priceConfidence) ? fill.priceConfidence : "low",
+      why: str(fill.priceReasoning, 1200),
+      comps: (Array.isArray(fill.comps) ? fill.comps : []).slice(0, 8).map((c) => ({
+        title: str(c?.title, 140), price: num(c?.price) ?? null, where: str(c?.platform, 30), sold: !!c?.sold,
+        url: /^https:\/\//.test(String(c?.url || "")) ? str(c.url, 400) : "",
+      })).filter((c) => c.title && c.price),
+      at,
+    };
+    if (!keep.has("price")) it.price = roundPrice(mid);
+  }
+  it.ai = { state: "done", at, msg: "", notes: str(fill.notes, 600) };
+  if (it.status === "draft" && readyCheck(it).ok) it.status = "ready";
+  it.updated = at;
+  it.log.push({ at, what: "Filled in by Claude" + (it.estimate ? ` · estimate $${it.estimate.low}–$${it.estimate.high}` : "") });
+  return it;
+}
+// a list price that reads like a person set it: under $20 whole dollars, else ending in 5 or 0
+export function roundPrice(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n < 20) return Math.max(1, Math.round(n));
+  return Math.max(20, Math.round(n / 5) * 5);
+}
+
+// what a listing needs before it can go up anywhere
+export function readyCheck(it) {
+  const miss = [];
+  if (!it.photos?.length) miss.push("a photo");
+  if (!it.title?.trim()) miss.push("a title");
+  if (!it.description?.trim()) miss.push("a description");
+  if (!it.brand?.trim()) miss.push("a brand");
+  if (!it.size?.trim()) miss.push("a size");
+  if (!(Number(it.price) > 0)) miss.push("a price");
+  return { ok: miss.length === 0, miss };
+}
+
+// ------------------------------------------------------------------ what each platform gets
+// Depop has no title: its description's first line is what buyers see, and up to 5 hashtags go at the end.
+export function listingFor(platform, it) {
+  const P = PLATFORM[platform];
+  if (!P) throw new Error("unknown platform " + platform);
+  const facts = [
+    it.brand && `Brand: ${it.brand}`, it.size && `Size: ${it.size}`, it.color && `Colour: ${it.color}`, it.material && `Material: ${it.material}`,
+    it.origin && `Made in ${it.origin}`, it.era && `Era: ${it.era}`, `Condition: ${CONDITION_LABEL[it.condition] || "Good"}`,
+    it.measurements && `Measurements: ${it.measurements}`,
+  ].filter(Boolean);
+  const body = [it.description.trim(), "", ...facts, "", `Ref ${it.serial}`].join("\n").trim();
+  let title = P.title ? cutWords(it.title || `${it.brand} ${it.subcategory}`.trim(), P.title) : "";
+  let description;
+  if (platform === "depop") {
+    const tags = it.tags.slice(0, P.tags).map((t) => "#" + t.replace(/[^a-z0-9]/g, "")).filter((t) => t.length > 1).join(" ");
+    const head = it.title ? it.title.trim() + "\n\n" : "";
+    description = cutText(head + body, P.desc - (tags ? tags.length + 2 : 0)) + (tags ? "\n\n" + tags : "");
+  } else description = cutText(body, P.desc);
+  return {
+    platform, title, description, price: Number(it.price), brand: it.brand, size: it.size, category: it.category, subcategory: it.subcategory,
+    gender: it.gender, color: it.color, condition: CONDITION_MAP[platform][it.condition] || CONDITION_MAP[platform].good,
+    photos: (orderedPhotos(it).slice(0, P.photos)).map((p) => p.id), serial: it.serial,
+  };
+}
+const cutWords = (s, n) => { s = String(s).replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const c = s.slice(0, n + 1); const i = c.lastIndexOf(" "); return (i > n * 0.6 ? c.slice(0, i) : s.slice(0, n)).trim(); };
+const cutText = (s, n) => (s.length <= n ? s : s.slice(0, Math.max(0, n - 1)).replace(/\s+\S*$/, "") + "…");
+export function orderedPhotos(it) {
+  const ph = it.photos || [];
+  const c = ph.find((p) => p.id === it.cover);
+  return c ? [c, ...ph.filter((p) => p !== c)] : ph;
+}
+
+// ------------------------------------------------------------------ selling and sync
+// One platform sold it: the item is sold, that platform says sold, every other live or pending listing is to come down.
+export function markSold(item, where, price, at = new Date().toISOString()) {
+  const it = structuredClone(item);
+  if (it.status === "sold") return { item: it, changed: false };
+  const p = num(price) ?? it.price ?? null;
+  it.status = "sold";
+  it.sold = { where, price: p, at, net: where in FEES && p ? netOf(where, p) : p };
+  for (const pl of PLATFORMS) {
+    const s = it.platforms[pl];
+    if (pl === where) { s.state = "sold"; s.at = at; s.msg = ""; continue; }
+    if (["live", "review", "posting", "queued", "error", "needs"].includes(s.state)) {
+      s.state = s.url || s.ref || ["live", "review", "posting"].includes(s.state) ? "delist" : "off";
+      s.at = at; s.msg = s.state === "delist" ? `Sold on ${PLATFORM[where]?.name || where}` : "";
+    }
+  }
+  it.log.push({ at, what: `Sold on ${PLATFORM[where]?.name || where}${p ? ` for $${p}` : ""}` });
+  it.updated = at;
+  return { item: it, changed: true };
+}
+
+// the item's overall status from its platforms (after a post or a take-down)
+export function statusFromPlatforms(it) {
+  if (it.status === "sold" || it.status === "archived") return it.status;
+  if (PLATFORMS.some((p) => it.platforms[p].state === "live")) return "listed";
+  return readyCheck(it).ok ? "ready" : "draft";
+}
+
+// totals for the header: items, listed value, sold money, net, and profit over what you paid
+export function totals(items, now = Date.now()) {
+  const t = { all: 0, draft: 0, ready: 0, listed: 0, sold: 0, archived: 0, listedValue: 0, soldGross: 0, soldNet: 0, profit: 0, month: 0, needs: 0 };
+  const monthStart = new Date(now); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+  for (const it of items) {
+    t.all++; t[it.status] = (t[it.status] || 0) + 1;
+    if (it.status === "listed") t.listedValue += Number(it.price) || 0;
+    if (it.status === "sold" && it.sold) {
+      t.soldGross += Number(it.sold.price) || 0; t.soldNet += Number(it.sold.net ?? it.sold.price) || 0;
+      t.profit += (Number(it.sold.net ?? it.sold.price) || 0) - (Number(it.cost) || 0);
+      if (Date.parse(it.sold.at) >= monthStart.getTime()) t.month += Number(it.sold.net ?? it.sold.price) || 0;
+    }
+    if (PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state))) t.needs++;
+  }
+  for (const k of ["listedValue", "soldGross", "soldNet", "profit", "month"]) t[k] = money(t[k]);
+  return t;
+}
+
+// search box and filters on the site
+export function matches(it, q, filter = "all") {
+  if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state)))) return false;
+  if (!q) return true;
+  const hay = [it.serial, it.title, it.brand, it.size, it.color, it.category, it.subcategory, it.material, it.origin, ...(it.tags || [])].join(" ").toLowerCase();
+  return String(q).toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
+
+// ------------------------------------------------------------------ sale e-mails
+// Which platform a sale e-mail came from, and the words that identify the item. Matching against the closet happens in
+// matchSale. Platforms reword their mail now and then, so this looks for the sender's domain and a sold-like subject.
+const SALE_SUBJECT = /\b(sold|you made a sale|item has sold|order (confirmed|placed)|new order|someone bought|congrat)/i;
+export function parseSaleMail({ from = "", subject = "", text = "" }) {
+  const f = String(from).toLowerCase();
+  // the address's domain must END in the platform's own domain: "x@depop.com.evil.io" is not Depop
+  const dom = (/<([^<>\s]+)>\s*$/.exec(f) || [null, f.trim()])[1].split("@").pop();
+  const own = (d) => dom === d || dom.endsWith("." + d);
+  const where = own("depop.com") ? "depop" : own("grailed.com") ? "grailed" : ["vinted.com", "vinted.co.uk", "vinted.fr", "vinted.de"].some(own) ? "vinted" : null;
+  if (!where || !SALE_SUBJECT.test(subject)) return null;
+  const body = String(text).slice(0, 20000);
+  const serial = (body.match(/\b[A-Z]{1,4}-\d{2}-\d{4,}\b/) || [])[0] || null;
+  const urls = [...body.matchAll(/https:\/\/[^\s"'<>)]+/g)].map((m) => m[0]);
+  const price = (() => { const m = body.match(/(?:total|price|sold for|amount)[^$£€\d]{0,20}[$£€]\s?(\d{1,5}(?:\.\d{2})?)/i) || body.match(/[$£€]\s?(\d{1,5}(?:\.\d{2})?)/); return m ? Number(m[1]) : null; })();
+  return { where, serial, urls, price, subject: String(subject).slice(0, 200), text: body };
+}
+// the closet item a parsed sale e-mail is about: by serial, then by listing link or id, then by title words (only when
+// exactly one listed item on that platform fits well). Returns { item, how } or { item: null, candidates }.
+export function matchSale(items, sale) {
+  const open = items.filter((it) => it.status !== "sold" && it.status !== "archived");
+  if (sale.serial) { const it = open.find((x) => x.serial === sale.serial); if (it) return { item: it, how: "serial" }; }
+  for (const it of open) {
+    const p = it.platforms[sale.where];
+    if (!p) continue;
+    if ((p.url && sale.urls.some((u) => sameListing(u, p.url))) || (p.ref && sale.text.includes(p.ref))) return { item: it, how: "link" };
+  }
+  const words = (s) => new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2));
+  const mail = words(sale.subject + " " + sale.text.slice(0, 3000));
+  const scored = open.filter((it) => ["live", "review"].includes(it.platforms[sale.where]?.state)).map((it) => {
+    const w = words(`${it.title} ${it.brand}`); let hit = 0; for (const x of w) if (mail.has(x)) hit++;
+    return { it, score: w.size ? hit / w.size : 0 };
+  }).sort((a, b) => b.score - a.score);
+  if (scored[0] && scored[0].score >= 0.6 && (!scored[1] || scored[1].score < scored[0].score - 0.2)) return { item: scored[0].it, how: "title" };
+  return { item: null, candidates: scored.slice(0, 3).filter((s) => s.score > 0).map((s) => s.it.id) };
+}
+function sameListing(a, b) {
+  try { const x = new URL(a), y = new URL(b); return x.hostname.replace(/^www\./, "") === y.hostname.replace(/^www\./, "") && x.pathname.replace(/\/$/, "") === y.pathname.replace(/\/$/, ""); }
+  catch { return false; }
+}
+
+// ------------------------------------------------------------------ the AI fill's shape (Claude's fill_listing tool)
+export const FILL_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["title", "description", "brand", "category", "subcategory", "gender", "size", "color", "material", "origin", "condition", "era",
+    "tags", "measurements", "priceLow", "priceMid", "priceHigh", "priceConfidence", "priceReasoning", "comps", "notes"],
+  properties: {
+    title: { type: "string", description: "Listing title, max 60 characters: brand, item, key detail, size. No emojis, no all caps." },
+    description: { type: "string", description: "2-5 short sentences a reseller would write: what it is, fit, notable details, flaws if visible. No hashtags, no measurements (they go in measurements)." },
+    brand: { type: "string", description: "Brand exactly as on the label, or empty if unbranded or unreadable." },
+    category: { type: "string", enum: CATEGORIES },
+    subcategory: { type: "string", description: "e.g. T-shirt, Hoodie, Denim jacket, Cargo pants, Sneakers." },
+    gender: { type: "string", enum: GENDERS },
+    size: { type: "string", description: "Size as on the tag (e.g. M, 32x30, US 10). Empty if no tag is visible." },
+    color: { type: "string" },
+    material: { type: "string", description: "From the care tag if visible (e.g. 100% cotton), else a careful guess marked '(likely)', or empty." },
+    origin: { type: "string", description: "Country of manufacture from the 'Made in' tag. Empty if no tag shows it; never guess from the brand." },
+    condition: { type: "string", enum: CONDITIONS },
+    era: { type: "string", description: "e.g. 'Y2K', '90s', 'Modern'. Empty if unclear." },
+    tags: { type: "array", items: { type: "string" }, description: "Up to 5 lowercase search words buyers use (style, aesthetic, item type)." },
+    measurements: { type: "string", description: "Only if a tape measure or size chart is visible; else empty." },
+    priceLow: { type: "number" }, priceMid: { type: "number", description: "Suggested list price in USD." }, priceHigh: { type: "number" },
+    priceConfidence: { type: "string", enum: ["low", "medium", "high"] },
+    priceReasoning: { type: "string", description: "One or two sentences: what the comparable sales showed." },
+    comps: {
+      type: "array", description: "Up to 6 comparable listings you found, sold ones first.",
+      items: { type: "object", additionalProperties: false, required: ["title", "price", "platform", "sold", "url"],
+        properties: { title: { type: "string" }, price: { type: "number" }, platform: { type: "string" }, sold: { type: "boolean" }, url: { type: "string" } } },
+    },
+    notes: { type: "string", description: "What you were unsure of and what photo would settle it (e.g. 'size tag not visible')." },
+  },
+};
