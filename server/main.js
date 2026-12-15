@@ -31,11 +31,18 @@ let closet = null;
 const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); } });
 closet = createCloset({ ROOT, readCfg: settings.read });
 
-// this computer's Wi-Fi / LAN addresses, for the phone link
+// this computer's Wi-Fi / LAN address, for the phone link: virtual adapters (VirtualBox, VMware, Hyper-V, WSL, Docker,
+// VPNs) are skipped, and Wi-Fi or Ethernet goes first
+const VIRTUAL = /virtual|vbox|vmnet|vmware|hyper-v|vethernet|wsl|docker|veth|br-|tailscale|zerotier|utun|tun|tap|loopback/i;
+const REAL = /wi-?fi|wlan|wireless|^en\d|^eth|ethernet/i;
 function lanAddresses() {
   const out = [];
-  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === "IPv4" && !a.internal) out.push(a.address);
-  return out.sort((a, b) => (/^192\.168\./.test(b) ? 1 : 0) - (/^192\.168\./.test(a) ? 1 : 0));
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (VIRTUAL.test(name)) continue;
+    for (const a of list || []) if (a.family === "IPv4" && !a.internal && !/^169\.254\./.test(a.address) && !/^192\.168\.56\./.test(a.address)) out.push({ name, address: a.address });
+  }
+  out.sort((a, b) => (REAL.test(b.name) ? 1 : 0) - (REAL.test(a.name) ? 1 : 0));
+  return out.map((x) => x.address);
 }
 const cookieOf = (req, name) => (String(req.headers.cookie || "").split(/;\s*/).find((c) => c.startsWith(name + "=")) || "").slice(name.length + 1);
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -84,7 +91,9 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         if (!local) return res.end(JSON.stringify({ ok: true, here: "phone" }));
         const ip = lanAddresses()[0];
-        return res.end(JSON.stringify({ ok: true, here: "computer", on: PHONE && !!ip, url: PHONE && ip ? `http://${ip}:${PORT}/pair?key=${settings.phoneKey()}` : null }));
+        // base: the address printed labels point at, so a phone can open them (localhost would mean the phone itself)
+        return res.end(JSON.stringify({ ok: true, here: "computer", on: PHONE && !!ip, base: PHONE && ip ? `http://${ip}:${PORT}` : null,
+          url: PHONE && ip ? `http://${ip}:${PORT}/pair?key=${settings.phoneKey()}` : null }));
       }
       res.writeHead(404, { "content-type": "application/json" }); return res.end('{"ok":false,"error":"not found"}');
     }

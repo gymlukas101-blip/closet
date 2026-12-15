@@ -89,7 +89,14 @@ export async function runJob(job) {
   const page = ctx.pages()[0] || await ctx.newPage();
   const listingRe = new RegExp(job.listingRe || P.listing); // listingRe: tests only (a stand-in page)
   const isListing = (u) => listingRe.test(u);
-  const finish = async (o) => { say(o); if (!closed && job.headless) await ctx.close().catch(() => {}); };
+  // the answer, then the window closes (after a moment on a new listing, so you see it went up), which frees this
+  // marketplace's browser profile for the next post. keepOpen: a security check for you to solve in it.
+  const finish = async (o, keepOpen = false) => {
+    say(o);
+    if (closed || (keepOpen && !job.headless)) return;
+    if (!job.headless && o.state === "live") await sleep(4000);
+    await ctx.close().catch(() => {});
+  };
   try {
     if (job.mode === "open") {
       await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
@@ -105,7 +112,7 @@ export async function runJob(job) {
       return say({ state: "needs", msg: `Not signed in to ${cap(job.platform)}. Press Sign in on the Closet's settings first.` });
     }
     if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false)) {
-      return finish({ state: "needs", msg: "The site wants a security check. Solve it in the window, then post again." });
+      return finish({ state: "needs", msg: "The site wants a security check. Solve it in the window, close it, then post again." }, true);
     }
     const filled = [], missed = [];
     // photos first (most forms unlock the rest after an upload); hidden file inputs still take files

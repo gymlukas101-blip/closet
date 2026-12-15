@@ -19,7 +19,7 @@ It runs on your own computer: a small Node server and a web page, with your phon
 | What | Why | How |
 |---|---|---|
 | **Claude** | Fills in listings and researches prices (about $0.10–$0.25 an item) | Run `ant auth login` on this computer, or paste an API key from platform.claude.com › API keys |
-| **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen |
+| **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent |
 | **Marketplaces** | Posting to Depop and Grailed | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
@@ -40,6 +40,9 @@ So the Closet does the most it can without putting your accounts at risk:
 | Depop, Grailed | **You press Post** (default) | The Closet opens the sell page in your own signed-in browser, uploads the photos and fills in every field it finds. You check it and press Post; the listing link comes back by itself |
 | Depop, Grailed | **Auto** (opt-in) | The same, and it presses Post itself when every required field was found. Against the spirit of the marketplaces' rules: your account, your call |
 | Vinted | **Copy kit** | Save the photos, copy the title and description, open Vinted, paste the listing link back |
+
+A sale e-mail counts by itself only when your mail server confirms it came from the marketplace (DKIM or DMARC in
+its Authentication-Results). Anything else shows at the top of the Closet for you to check.
 
 **Sold anywhere** (from a sale e-mail or **Mark as sold**): the item is sold, and every other listing turns
 **Take down**. Press it to open that listing, take it down, then press **It's down**.
@@ -62,7 +65,8 @@ That folder holds `closet.json` (the inventory), `photos/`, `config.json` (your 
 the background-removal engine (installed on first use, about 190 MB) and the marketplace browser profiles.
 **Settings › Export everything as a spreadsheet** gives you a CSV of every item.
 
-The phone link holds a private key: only your own devices should have it. A device without it gets nothing. To answer
+The phone link holds a private key: only your own devices should have it. A device without it gets nothing. Lost a
+phone? Settings › Phone › **Make a new link** signs every phone out. To answer
 this computer only, start with `CLOSET_PHONE=off`.
 
 ## Options

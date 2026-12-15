@@ -116,7 +116,7 @@ export function applyEdit(item, patch, at = new Date().toISOString()) {
       if (!it.photos.some((p) => p.id === v)) return { ok: false, error: "No such photo." };
       it.cover = v;
     } else if (k === "photoOrder") {
-      if (!Array.isArray(v) || v.length !== it.photos.length || !v.every((id) => it.photos.some((p) => p.id === id))) return { ok: false, error: "Photo order must list every photo once." };
+      if (!Array.isArray(v) || v.length !== it.photos.length || new Set(v).size !== v.length || !v.every((id) => it.photos.some((p) => p.id === id))) return { ok: false, error: "Photo order must list every photo once." };
       it.photos = v.map((id) => it.photos.find((p) => p.id === id));
     } else return { ok: false, error: `Unknown field: ${k}` };
   }
@@ -226,6 +226,18 @@ export function markSold(item, where, price, at = new Date().toISOString()) {
   return { item: it, changed: true };
 }
 
+// a listing link you paste: https on that marketplace's own site only (exact hosts: "depop.evil.com" is not Depop),
+// since "Take down" opens it in your signed-in browser
+export const LISTING_HOSTS = {
+  depop: ["depop.com", "www.depop.com"],
+  grailed: ["grailed.com", "www.grailed.com"],
+  vinted: ["vinted.com", "www.vinted.com", "vinted.co.uk", "www.vinted.co.uk", "vinted.fr", "www.vinted.fr", "vinted.de", "www.vinted.de"],
+};
+export function listingUrlOk(platform, url) {
+  let u; try { u = new URL(String(url)); } catch { return false; }
+  return u.protocol === "https:" && !u.username && !u.password && !u.port && (LISTING_HOSTS[platform] || []).includes(u.hostname.toLowerCase());
+}
+
 // the item's overall status from its platforms (after a post or a take-down)
 export function statusFromPlatforms(it) {
   if (it.status === "sold" || it.status === "archived") return it.status;
@@ -276,6 +288,23 @@ export function parseSaleMail({ from = "", subject = "", text = "" }) {
   const price = (() => { const m = body.match(/(?:total|price|sold for|amount)[^$£€\d]{0,20}[$£€]\s?(\d{1,5}(?:\.\d{2})?)/i) || body.match(/[$£€]\s?(\d{1,5}(?:\.\d{2})?)/); return m ? Number(m[1]) : null; })();
   return { where, serial, urls, price, subject: String(subject).slice(0, 200), text: body };
 }
+// Did the receiving mail server confirm the sender? Its Authentication-Results header (Gmail, Outlook and iCloud add
+// one) must show DKIM passing for the marketplace's domain, or DMARC passing for it. A forged "sold" e-mail fails this
+// and waits for you instead of marking anything sold.
+export const SALE_DOMAINS = { depop: ["depop.com"], grailed: ["grailed.com"], vinted: ["vinted.com", "vinted.co.uk", "vinted.fr", "vinted.de", "vinted.net"] };
+export function senderVerified(authResults, where) {
+  const doms = SALE_DOMAINS[where] || [];
+  const own = (d) => { d = String(d || "").toLowerCase().replace(/^@/, "").replace(/[;>\s].*$/, ""); return doms.some((x) => d === x || d.endsWith("." + x)); };
+  const text = (Array.isArray(authResults) ? authResults : [authResults]).map((x) => String(x?.value ?? x ?? "")).join(";");
+  for (const part of text.split(/;\s*/)) {
+    const dkim = /\bdkim=pass\b/i.test(part) && /header\.(?:d|i)=@?([^\s;]+)/i.exec(part);
+    if (dkim && own(dkim[1])) return true;
+    const dmarc = /\bdmarc=pass\b/i.test(part) && /header\.from=([^\s;]+)/i.exec(part);
+    if (dmarc && own(dmarc[1])) return true;
+  }
+  return false;
+}
+
 // the closet item a parsed sale e-mail is about: by serial, then by listing link or id, then by title words (only when
 // exactly one listed item on that platform fits well). Returns { item, how } or { item: null, candidates }.
 export function matchSale(items, sale) {

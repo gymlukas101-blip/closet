@@ -10,7 +10,7 @@
 // Only the newest 7 days are read the first time; after that, only mail newer than the last one seen.
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
-import { parseSaleMail } from "../web/logic.js";
+import { parseSaleMail, senderVerified } from "../web/logic.js";
 
 const HOSTS = { "gmail.com": "imap.gmail.com", "googlemail.com": "imap.gmail.com", "outlook.com": "outlook.office365.com", "hotmail.com": "outlook.office365.com",
   "live.com": "outlook.office365.com", "icloud.com": "imap.mail.me.com", "me.com": "imap.mail.me.com", "yahoo.com": "imap.mail.yahoo.com" };
@@ -46,11 +46,21 @@ export function createClosetMail({ readCfg, getMark, setMark, onSale, onStatus =
         uids = [...new Set(uids)].filter((u) => fresh || u > (mark.uid || 0)).sort((a, b) => a - b).slice(-200);
         let top = fresh ? 0 : mark.uid || 0;
         for (const uid of uids) {
-          const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
-          if (!msg?.source) continue;
-          const m = await simpleParser(msg.source);
-          const sale = parseSaleMail({ from: m.from?.text || "", subject: m.subject || "", text: (m.text || "") + "\n" + String(m.html || "").replace(/<[^>]+>/g, " ") });
-          if (sale) { found++; await onSale({ ...sale, mailId: `${box.uidValidity}:${uid}`, at: (m.date || new Date()).toISOString() }); }
+          // one message that can't be read is skipped, never a reason to stop reading the ones after it
+          try {
+            const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+            if (msg?.source) {
+              const m = await simpleParser(msg.source);
+              const sale = parseSaleMail({ from: m.from?.text || "", subject: m.subject || "", text: (m.text || "") + "\n" + String(m.html || "").replace(/<[^>]+>/g, " ") });
+              if (sale) {
+                found++;
+                // only the topmost Authentication-Results: your mail server adds it; ones further down could be forged
+                const ar = m.headers?.get?.("authentication-results"), top = Array.isArray(ar) ? ar[0] : ar;
+                const verified = senderVerified(top, sale.where);
+                await onSale({ ...sale, verified, mailId: `${box.uidValidity}:${uid}`, at: (m.date || new Date()).toISOString() });
+              }
+            }
+          } catch { /* a broken message: skipped */ }
           top = Math.max(top, uid);
         }
         // the watermark moves to the newest message in the box, so old mail is never read twice

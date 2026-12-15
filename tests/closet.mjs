@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import {
   PLATFORMS, FEES, netOf, serialOf, SERIAL_RE, blankItem, applyEdit, applyFill, readyCheck, listingFor, markSold, statusFromPlatforms, totals,
   matches, parseSaleMail, matchSale, roundPrice, FILL_SCHEMA, orderedPhotos,
+  listingUrlOk, senderVerified,
 } from "../web/logic.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -136,14 +137,17 @@ const fakeSpawn = (cmd, args) => {
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
     child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
-    child.emit("close", 0);
+    if (hold.has(job.platform)) held.push({ child, platform: job.platform }); // its window stays open
+    else child.emit("close", 0);
   }, 20);
   return child;
 };
+const hold = new Set(), held = []; // marketplaces whose stand-in window stays open until the test closes it
 function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
 
 const dataDir = path.join(TMP, "data", "closet");
 const closet = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, log: () => {} });
+const onSaleMain = mailOnSale; // a second closet made later in the test replaces mailOnSale
 // sign-ins exist for Depop and Grailed (the helper writes account.json after a sign-in)
 for (const p of ["depop", "grailed"]) { const d = path.join(process.env.CLOSET_HOME, "browser", p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "account.json"), "{}"); }
 const srv = http.createServer((req, res) => { const parts = req.url.split("?")[0].split("/").filter(Boolean); if (parts[1] === "closet") closet.handle(req, res, parts); else { res.writeHead(404); res.end(); } });
@@ -262,6 +266,69 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   await call("PATCH", `/api/closet/items/${id3}`, { title: '=HYPERLINK("https://evil.example","x")' });
   ok((await (await fetch(`${BASE}/api/closet/export.csv`)).text()).includes(`"'=HYPERLINK(""https://evil.example""`), "a title that looks like a formula is exported as text");
 }
+
+// ------------------------------------------------------------------ the review's fixes
+{
+  // deletes send no body (the site's api() sends none)
+  const del = await call("POST", "/api/closet/items", {});
+  const delPhoto = await call("POST", `/api/closet/items/${del.j.item.id}/photos`, JPG, "image/jpeg");
+  const rawDel = (u) => fetch(BASE + u, { method: "DELETE" }).then((r) => r.status);
+  ok(await rawDel(`/api/closet/items/${del.j.item.id}/photos/${delPhoto.j.photo}`) === 200, "a photo is removed with a bodiless DELETE");
+  ok(await rawDel(`/api/closet/items/${del.j.item.id}`) === 200 && !(await state()).items.some((x) => x.id === del.j.item.id), "an item is removed with a bodiless DELETE");
+  ok((await fetch(BASE + "/api/closet/items/x", { method: "DELETE", headers: { origin: "https://evil.example" } })).status === 403, "…but never from another site");
+
+  // an edit made while a photo uploads is kept
+  const slow = (await call("POST", "/api/closet/items", {})).j.item.id;
+  const up = new Promise((done) => {
+    const q = http.request(`${BASE}/api/closet/items/${slow}/photos`, { method: "POST", headers: { "content-type": "image/jpeg", "content-length": JPG.length } }, (r) => { r.resume(); r.on("end", () => done(r.statusCode)); });
+    q.write(JPG.subarray(0, 20)); setTimeout(() => q.end(JPG.subarray(20)), 300);
+  });
+  await sleep(80);
+  await call("PATCH", `/api/closet/items/${slow}`, { brand: "Stüssy" });
+  ok(await up === 200, "the slow upload finishes");
+  const sl = (await state()).items.find((x) => x.id === slow);
+  ok(sl.brand === "Stüssy" && sl.photos.length === 1, "the brand typed during the upload is kept, and so is the photo");
+
+  // only the marketplace's own site, exactly
+  ok(listingUrlOk("depop", "https://www.depop.com/products/me-tee/") && listingUrlOk("vinted", "https://www.vinted.co.uk/items/1"), "real listing links pass");
+  ok(!listingUrlOk("depop", "https://depop.evil.com/x") && !listingUrlOk("depop", "https://www.depop.com.evil.io/x") && !listingUrlOk("grailed", "https://www.depop.com/x") && !listingUrlOk("depop", "http://www.depop.com/x"), "look-alike, other-marketplace and plain-http links are refused");
+  ok((await call("POST", `/api/closet/items/${slow}/platform/depop`, { state: "live", url: "https://depop.evil.com/products/x/" })).status === 400, "the server refuses a look-alike link");
+
+  // photo order: every photo once
+  const two = (await call("POST", "/api/closet/items", {})).j.item.id;
+  const pa = (await call("POST", `/api/closet/items/${two}/photos`, JPG, "image/jpeg")).j.photo, pb = (await call("POST", `/api/closet/items/${two}/photos`, JPG, "image/jpeg")).j.photo;
+  ok((await call("PATCH", `/api/closet/items/${two}`, { photoOrder: [pa, pa] })).status === 400, "a photo order with a photo twice is refused");
+  ok((await call("PATCH", `/api/closet/items/${two}`, { photoOrder: [pb, pa] })).status === 200, "a real reorder works");
+
+  // sale e-mails: the sender must be confirmed by your mail server
+  ok(senderVerified("mx.google.com; dkim=pass header.i=@depop.com header.s=s1; spf=pass", "depop"), "DKIM passing for depop.com: confirmed");
+  ok(senderVerified("mx.google.com; dkim=pass header.d=mail.grailed.com; dmarc=pass header.from=grailed.com", "grailed"), "a marketplace's subdomain: confirmed");
+  ok(!senderVerified("mx.google.com; dkim=pass header.d=evil.io; dmarc=fail header.from=depop.com", "depop"), "DKIM for another domain and failing DMARC: not confirmed");
+  ok(!senderVerified("mx.google.com; dkim=pass header.d=depop.com.evil.io", "depop") && !senderVerified(undefined, "depop"), "look-alike domains and no header: not confirmed");
+  await call("PATCH", `/api/closet/items/${two}`, { title: "Carhartt Detroit Jacket", description: "Brown duck", brand: "Carhartt", size: "M", price: 120 });
+  await onSaleMain({ where: "depop", verified: false, serial: (await state()).items.find((x) => x.id === two).serial, urls: [], price: 120, text: "", subject: "You sold an item", mailId: "1:50", at: AT });
+  let sv = await state();
+  ok(sv.items.find((x) => x.id === two).status !== "sold" && sv.unmatched[0]?.unverified && sv.unmatched[0].candidates[0] === two, "an unconfirmed sale e-mail waits for you, with its item first");
+  await call("POST", `/api/closet/unmatched/${encodeURIComponent("1:50")}`, { dismiss: true });
+
+  // a helper still talking about a sold item doesn't hide "Take down"
+  const soldOne = (await state()).items.find((x) => x.status === "sold" && x.platforms.depop.state !== "sold");
+  const before = soldOne.platforms.depop.state;
+  closet._test.onStep({ itemId: soldOne.id, platform: "depop", mode: "assist" }, { state: "review", msg: "Press Post" });
+  ok((await state()).items.find((x) => x.id === soldOne.id).platforms.depop.state === before, "a late helper message on a sold item changes nothing");
+
+  // a window left open (Depop) doesn't hold up the next marketplace (Grailed)
+  hold.add("depop");
+  const q = (await call("POST", "/api/closet/items", {})).j.item.id;
+  await call("POST", `/api/closet/items/${q}/photos`, JPG, "image/jpeg");
+  await call("PATCH", `/api/closet/items/${q}`, { title: "Nike tee", description: "Black", brand: "Nike", size: "M", price: 25 });
+  await call("POST", `/api/closet/items/${q}/publish`, { platforms: ["depop", "grailed"] });
+  ok(await until(async () => { const it = (await state()).items.find((x) => x.id === q); return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 4000), "Grailed posts while Depop's window is still open");
+  ok((await call("POST", "/api/closet/signin/depop", {})).status === 409, "a sign-in waits while that marketplace's window is open");
+  hold.clear(); for (const h of held.splice(0)) h.child.emit("close", 0);
+  await sleep(50);
+  ok((await call("POST", "/api/closet/signin/depop", {})).status === 200, "…and works once it's closed");
+}
 closet.stop(); srv.close();
 
 // ------------------------------------------------------------------ keys
@@ -336,6 +403,9 @@ closet.stop(); srv.close();
     ok(pair.status === 302 && /HttpOnly/.test(pair.headers["set-cookie"]) && cookie.startsWith("closet_key="), "the phone link signs the phone in with a cookie");
     ok((await get("/api/closet", { cookie }, lan)).status === 200, "…and the phone can use the Closet");
     ok(JSON.parse((await get("/api/phone", { cookie }, lan)).body).url === undefined, "a phone never sees the phone link itself");
+    ok(ph.base === `http://${lan}:${port}`, "labels point at the computer's Wi-Fi address");
+    const reset = await new Promise((done) => { const q = http.request({ host: "127.0.0.1", port, path: "/api/settings/phone", method: "POST", headers: { "content-type": "application/json" } }, (r) => { r.resume(); r.on("end", () => done(r.statusCode)); }); q.end('{"reset":true}'); });
+    ok(reset === 200 && (await get("/api/closet", { cookie }, lan)).status === 401, "a new phone link signs the old phone out");
   } else console.log("(no Wi-Fi address here: the phone checks were skipped)");
   app.kill("SIGTERM");
   await until(async () => app.exitCode !== null || app.signalCode !== null, 5000);

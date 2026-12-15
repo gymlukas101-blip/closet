@@ -118,7 +118,7 @@ function renderAlerts() {
   if (needs.length) out.push(h("div", { class: "alert" }, h("span", { class: "dot" }), h("p", null, `${needs.length} item${needs.length === 1 ? "" : "s"} need${needs.length === 1 ? "s" : ""} you`, h("small", null, "A listing to post, check or take down.")), h("button", { class: "small-btn", onclick: () => setFilter("needs") }, "Show")));
   for (const u of S.unmatched || []) {
     const pick = h("select", { "aria-label": "Which item sold" }, h("option", { value: "" }, "Which item?"), ...S.items.filter((i) => i.status !== "sold").map((i) => h("option", { value: i.id, selected: u.candidates?.[0] === i.id }, `${i.serial} · ${i.title || "Untitled"}`)));
-    out.push(h("div", { class: "alert bad" }, h("span", { class: "dot" }), h("p", null, `A ${PLATFORM[u.where]?.name} sale e-mail${u.price ? ` (${usd(u.price, 2)})` : ""} I couldn't match`, h("small", null, u.subject)), pick,
+    out.push(h("div", { class: "alert bad" }, h("span", { class: "dot" }), h("p", null, `A ${PLATFORM[u.where]?.name} sale e-mail${u.price ? ` (${usd(u.price, 2)})` : ""} ${u.unverified ? "to check" : "I couldn't match"}`, h("small", null, u.unverified ? `Your mail server couldn't confirm it came from ${PLATFORM[u.where]?.name}: check before marking it sold. “${u.subject}”` : u.subject)), pick,
       h("button", { class: "small-btn fill", onclick: async () => { if (!pick.value) return toast("Pick the item that sold", "bad"); await run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { itemId: pick.value })); } }, "Sold"),
       h("button", { class: "small-btn", title: "Not a sale", onclick: () => run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { dismiss: true })) }, "✕")));
   }
@@ -188,7 +188,7 @@ async function addItem(files) {
   try {
     const { item } = await api("POST", "/api/closet/items", {});
     // the live update can come after this answer: add the item now so its sheet has something to show
-    if (!S.items.some((x) => x.id === item.id)) S = { ...S, items: [...S.items, item] };
+    if (!S.items.some((x) => x.id === item.id)) S = { ...S, items: [item, ...S.items] };
     openItem(item.id);
     await upload(item.id, files.slice(0, 12));
     if (S.settings.autoFill !== false) await api("POST", `/api/closet/items/${item.id}/fill`, {}).catch((e) => toast(e.message, "bad"));
@@ -295,7 +295,9 @@ function renderGallery(it, P) {
     h("label", { class: "thumb add", title: "Add photos (labels and tags help)" }, "+", addIn));
 }
 async function renderSerial(it, box) {
-  const link = `${location.origin}/#item/${it.id}`;
+  // on the computer, localhost would mean "this phone" once printed: labels point at the computer's Wi-Fi address
+  if (!phone && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) await loadConnect();
+  const link = `${(phone?.base && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? phone.base : location.origin)}/#item/${it.id}`;
   const svg = await qrSvg(link);
   box.replaceChildren(h("div", { class: "serial" }, h("div", { class: "qr", html: svg }), h("div", null, h("b", null, it.serial), h("small", null, "Serial number · scan to open")),
     h("button", { class: "txt-btn", onclick: () => printLabel(it, svg) }, "Print label")));
@@ -434,7 +436,7 @@ function renderKit() {
   body.dataset.kit = it.id + ui.kit;
   const p = ui.kit, L = listingFor(p, it), photos = orderedPhotos(it).slice(0, PLATFORM[p].photos);
   const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
-  const studio = (ph) => `/api/closet/photo/${ph.id}${ph.cut === true ? "-studio.jpg" : ".jpg"}`;
+  const studio = (ph) => `/api/closet/photo/${ph.id}${ph.cut === true && ph.studio !== false ? "-studio.jpg" : ".jpg"}`;
   const savePhotos = async () => {
     const files = await Promise.all(photos.map(async (ph, i) => new File([await (await fetch(studio(ph))).blob()], `${it.serial}-${i + 1}.jpg`, { type: "image/jpeg" })));
     if (navigator.canShare?.({ files })) { try { await navigator.share({ files }); return; } catch (e) { if (e.name === "AbortError") return; } }
@@ -465,7 +467,8 @@ function phoneGroup() {
   return [h("p", { class: "group-t" }, "Phone · add clothes with its camera"),
     h("div", { class: "group" }, h("div", { class: "cell phone-cell" }, qr, h("div", null, h("b", null, "Scan with your phone's camera"), h("small", null, "Same Wi-Fi as this computer. Then Share › Add to Home Screen, and the Closet opens like an app."),
       h("button", { class: "txt-btn", onclick: () => copy(phone.url, "Phone link") }, "Copy link")))),
-    h("p", { class: "hint" }, "The link holds a private key: only share it with your own devices.")];
+    h("p", { class: "hint" }, "The link holds a private key: only share it with your own devices. Lost a phone? ",
+      h("button", { class: "txt-btn", style: "font-size:inherit;padding:0", onclick: () => { if (!confirm("Make a new phone link? Every phone signed in now is signed out.")) return; run(async () => { const r = await api("POST", "/api/settings/phone", { reset: true }); toast(r.msg, "ok", "✓"); loadConnect(); }); } }, "Make a new link"))];
 }
 function renderSettings() {
   if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing

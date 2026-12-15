@@ -4,7 +4,7 @@
 //   1. Photoroom API (optional, paid: about $0.02 a photo) when config.json has "photoroomKey" (Settings › Photos).
 //   2. IMG.LY's ISNet model running on this computer (free, no key). It is about 130 MB, so it is not in package.json:
 //      the first photo installs it once into the private state folder (the engine folder in the Closet's
-//      own folder, see server/paths.js), and the files for other systems and GPU add-ons are deleted after (about 150 MB stays).
+//      own folder, see server/paths.js), and the files for other systems and GPU add-ons are deleted after (about 190 MB stays).
 //      License: AGPL-3.0, fine for your own app; see docs/RESEARCH.md.
 //   3. None: the photo is kept as it is, and "Remove background" can be pressed again later.
 //

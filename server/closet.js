@@ -1,4 +1,4 @@
-// 👕 Closet: the clothing inventory's server side. The site is web/closet/ (served at /closet/); rules shared with it are
+// 👕 Closet: the clothing inventory's server side. The site is web/ (served by server/main.js); rules shared with it are
 // in web/logic.js; shapes in README.md; research in docs/RESEARCH.md.
 //
 // Storage (the Closet's own folder, server/paths.js): closet.json (written only here, whole, through a temporary file)
@@ -6,7 +6,7 @@
 //   <photo id>.jpg (as taken, at most 2048 px, resized by the site), <id>-cut.png (background removed), <id>-studio.jpg
 //   (the cut-out on soft white: what the marketplaces get). That folder is outside the code and never committed.
 //
-// Routes (this PC's app or a paired phone; the phone key is checked in server.js before this runs):
+// Routes (this computer or a paired phone; the phone key is checked in server/main.js before this runs):
 //   GET    /api/closet                          everything the site shows
 //   GET    /api/closet/events                   the same, pushed on every change (Server-Sent Events)
 //   GET    /api/closet/photo/<file>             a photo
@@ -26,8 +26,8 @@
 //   POST   /api/closet/signin/<p>               a sign-in window for that marketplace (on this computer)
 //   POST   /api/closet/mail/check               read sale e-mails now
 //   POST   /api/closet/unmatched/<mailId> {itemId | dismiss}   a sale e-mail it couldn't match by itself
-// Every POST/PATCH/DELETE needs a JSON (or image) content type, so another web page can't send one without a CORS
-// preflight (never answered), and an Origin, if sent, must be this server.
+// Every POST/PATCH needs a JSON (or image) content type and DELETE is never a "simple" request, so another web page
+// can't send one without a CORS preflight (never answered); an Origin, if sent, must be this server.
 //
 // Posting (per marketplace, settings.modes):
 //   assist (default for Depop and Grailed): server/post.mjs opens the sell form in your signed-in browser on
@@ -44,7 +44,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, statusFromPlatforms,
+import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, statusFromPlatforms, listingUrlOk,
   totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL } from "../web/logic.js";
 import { createCutout } from "./cutout.js";
 import { createClosetAI, aiError, MODEL } from "./ai.js";
@@ -58,7 +58,7 @@ const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
 export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
   ai = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
-  canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY), now = () => new Date() } = {}) {
+  canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
   const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
   const JOBS = path.join(STATE, "jobs");
   fs.mkdirSync(PHOTOS, { recursive: true });
@@ -69,7 +69,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     : createClosetAI({ readCfg }));
   const sse = new Set();
   let saveT = null, pushT = null, mailStatus = { state: "off", msg: "" };
-  const queue = []; let running = null; // posting jobs: { itemId, platform, mode }
+  const queue = []; let running = null; // posting jobs: { itemId, platform, mode }; running: the one being filled in now
+  const busy = new Set(); // marketplaces whose browser profile is open (a window still up, or a sign-in): one window per profile
   const filling = new Set();
 
   function load() {
@@ -120,13 +121,16 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP") return "webp";
     return null;
   }
-  async function addPhoto(it, buf) {
+  async function addPhoto(iid, buf) {
     const kind = sniff(buf);
     if (!kind) throw Object.assign(new Error("That isn't a JPEG, PNG or WebP photo."), { status: 415 });
-    if (it.photos.length >= MAX_PHOTOS) throw Object.assign(new Error(`Up to ${MAX_PHOTOS} photos an item.`), { status: 409 });
-    const pid = id("ph_");
     let jpg = buf;
     if (kind !== "jpg") { const sharp = await cut.sharpOnly(); if (sharp) jpg = await sharp(buf).flatten({ background: "#ffffff" }).jpeg({ quality: 90 }).toBuffer(); }
+    // looked up only now, after every wait: an edit made while the photo uploaded is kept
+    const it = find(iid);
+    if (!it) throw Object.assign(new Error("No such item."), { status: 404 });
+    if (it.photos.length >= MAX_PHOTOS) throw Object.assign(new Error(`Up to ${MAX_PHOTOS} photos an item.`), { status: 409 });
+    const pid = id("ph_");
     fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
     it.photos.push({ id: pid, cut: "working", kind: jpg === buf ? kind : "jpg" });
     if (!it.cover) it.cover = pid;
@@ -140,6 +144,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const it = find(iid); if (!it) return;
     const p = it.photos.find((x) => x.id === pid); if (!p) return;
     p.cut = r.ok ? true : false; p.cutMsg = r.ok ? "" : r.msg; p.v = Date.now();
+    p.studio = fs.existsSync(photoPath(pid, "-studio.jpg")); // the copy kit and posts use it only when it exists
     put(it);
   }
   function dropPhoto(it, pid) {
@@ -197,12 +202,15 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     next();
     return out;
   }
+  const FINAL = ["live", "needs", "error", "closed"];
   function next() {
-    if (running || !queue.length) return;
-    const job = queue.shift();
+    if (running) return;
+    const i = queue.findIndex((j) => !busy.has(j.platform));
+    if (i < 0) return;
+    const job = queue.splice(i, 1)[0];
     const it = find(job.itemId);
     if (!it || (job.mode !== "open" && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
-    running = job;
+    running = job; busy.add(job.platform);
     const listing = listingFor(job.platform, it);
     const photos = orderedPhotos(it).slice(0, PLATFORM[job.platform].photos).map(postPhoto);
     fs.mkdirSync(JOBS, { recursive: true });
@@ -210,22 +218,31 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url }));
     set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
     const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    let buf = "", last = null;
+    let buf = "", last = null, released = false;
+    // the next post starts once this one has its answer, even if its window is still open (a security check to
+    // solve, say); that marketplace's next post waits for the window to close, since a profile opens only once
+    const release = () => {
+      if (released) return; released = true;
+      if (running === job) running = null;
+      setTimeout(next, job.mode === "auto" ? 30_000 + Math.random() * 30_000 : 500); // auto: never faster than a person
+    };
     child.stdout.on("data", (d) => {
       buf += d; let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
         last = m; onStep(job, m);
+        if (FINAL.includes(m.state)) release();
       }
     });
     child.stderr.on("data", () => {});
     child.on("error", (e) => { last = { state: "error", msg: e.message }; });
+    if (job.mode === "open") release(); // a window for you (to take a listing down): only its marketplace waits for it
     child.on("close", () => {
       fs.rmSync(jf, { force: true });
-      if (!last || !["live", "needs", "error", "closed"].includes(last.state)) onStep(job, { state: "error", msg: "The helper stopped." });
-      running = null;
-      setTimeout(next, job.mode === "auto" ? 30_000 + Math.random() * 30_000 : 500); // auto: never faster than a person
+      if (job.mode !== "open" && (!last || !FINAL.includes(last.state))) onStep(job, { state: "error", msg: "The helper stopped." });
+      busy.delete(job.platform);
+      if (released) setTimeout(next, 500); else release();
     });
   }
   function set(iid, p, patch) { const it = find(iid); if (!it) return null; Object.assign(it.platforms[p], patch, { at: now().toISOString() }); put(it); return it; }
@@ -233,6 +250,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const it = find(job.itemId); if (!it) return;
     const s = it.platforms[job.platform];
     if (job.mode === "open") return; // only showed you a page
+    // sold meanwhile: only a listing that went up matters now (it has to come down); the rest would hide "Take down"
+    if (it.status === "sold" && m.state !== "live") return;
     if (m.state === "live") {
       Object.assign(s, { state: "live", url: m.url || s.url, ref: refOf(job.platform, m.url) || s.ref, msg: "", at: now().toISOString() });
       if (it.status === "sold") { s.state = "delist"; s.msg = `Sold on ${PLATFORM[it.sold.where]?.name}: take this one down`; }
@@ -260,6 +279,12 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (st.seenMail.includes(sale.mailId)) return;
     st.seenMail.push(sale.mailId); if (st.seenMail.length > 500) st.seenMail.splice(0, st.seenMail.length - 500);
     const m = matchSale(st.items, sale);
+    // a sender the mail server couldn't confirm: never sold by itself, you decide (its item is the first pick)
+    if (sale.verified === false) {
+      st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, unverified: true,
+        candidates: m.item ? [m.item.id] : m.candidates || [] });
+      st.unmatched = st.unmatched.slice(0, 30); changed(); return;
+    }
     if (m.item) sold(m.item, sale.where, sale.price, `Found the ${PLATFORM[sale.where].name} sale e-mail (matched by ${m.how})`);
     else {
       st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, candidates: m.candidates || [] });
@@ -322,8 +347,13 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       // writes: a JSON or image body only (forces a CORS preflight on other sites' pages), and a matching Origin
       const ct = String(req.headers["content-type"] || "");
       const isPhoto = a === "items" && c === "photos" && !d && req.method === "POST";
-      if (isPhoto ? !/^image\/(jpeg|png|webp)\b/i.test(ct) : !/^application\/json\b/i.test(ct)) return send(415, { ok: false, error: isPhoto ? "Send the photo as image/jpeg, png or webp." : "Send JSON." });
+      const bodyless = req.method === "DELETE" && !ct; // DELETE is never a "simple" request: other sites need a preflight for it too
+      if (!bodyless && (isPhoto ? !/^image\/(jpeg|png|webp)\b/i.test(ct) : !/^application\/json\b/i.test(ct))) return send(415, { ok: false, error: isPhoto ? "Send the photo as image/jpeg, png or webp." : "Send JSON." });
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) return send(403, { ok: false, error: "only from the Closet site" });
+      // the whole body first, so no route holds an item across a wait (a copy held while a body arrives would
+      // overwrite edits made meanwhile)
+      const got = isPhoto || bodyless ? {} : await json(req), body = got && typeof got === "object" && !Array.isArray(got) ? got : {};
+      const raw = isPhoto ? await readRaw(req, MAX_PHOTO) : null;
 
       if (a === "items" && !b && req.method === "POST") {
         if (st.items.length >= MAX_ITEMS) return send(409, { ok: false, error: "The closet is full." });
@@ -333,7 +363,6 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         return send(200, { ok: true, item: it });
       }
       if (a === "settings" && req.method === "POST") {
-        const body = await json(req);
         if (body.prefix !== undefined) { const p = String(body.prefix).toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4); if (!p) return send(400, { ok: false, error: "The prefix is 1-4 letters." }); st.settings.prefix = p; }
         if (body.modes && typeof body.modes === "object") for (const [p, m] of Object.entries(body.modes)) {
           if (!PLATFORMS.includes(p) || !MODES[p].includes(m)) return send(400, { ok: false, error: `${PLATFORM[p]?.name || p} can't post in "${m}" mode.` });
@@ -344,13 +373,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       }
       if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
+        if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
+        busy.add(b);
         const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-        child.stdout.on("data", () => {}); child.on("close", () => changed());
+        child.stdout.on("data", () => {}); child.on("error", () => {}); child.on("close", () => { busy.delete(b); changed(); next(); });
         return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there, then close it.` });
       }
       if (a === "mail" && b === "check" && req.method === "POST") { const r = await mail.check(); return send(200, { ok: true, ...r, mail: mailStatus }); }
       if (a === "unmatched" && b && req.method === "POST") {
-        const body = await json(req);
         const u = st.unmatched.find((x) => x.id === decodeURIComponent(b));
         if (!u) return send(404, { ok: false, error: "Already handled." });
         if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, "Matched a sale e-mail by hand"); }
@@ -362,7 +392,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (!it) return send(404, { ok: false, error: "No such item." });
 
       if (!c && req.method === "PATCH") {
-        const r = applyEdit(it, await json(req), now().toISOString());
+        const r = applyEdit(it, body, now().toISOString());
         if (!r.ok) return send(400, r);
         if (r.changed.length) logTo(r.item, "Edited " + r.changed.join(", "));
         return send(200, { ok: true, item: put(r.item) });
@@ -373,7 +403,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         return send(200, { ok: true });
       }
       if (c === "photos" && !d && req.method === "POST") {
-        const pid = await addPhoto(it, await readRaw(req, MAX_PHOTO));
+        const pid = await addPhoto(it.id, raw);
         return send(200, { ok: true, photo: pid });
       }
       if (c === "photos" && d && !e2 && req.method === "DELETE") return send(dropPhoto(it, d) ? 200 : 404, { ok: true });
@@ -386,17 +416,16 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         fill(it.id).catch(() => {});
         return send(202, { ok: true });
       }
-      if (c === "publish" && req.method === "POST") { const body = await json(req); return send(200, { ok: true, platforms: publish(it, body.platforms) }); }
+      if (c === "publish" && req.method === "POST") { return send(200, { ok: true, platforms: publish(it, body.platforms) }); }
       if (c === "sold" && req.method === "POST") {
-        const body = await json(req);
         if (!PLATFORMS.includes(body.where) && body.where !== "elsewhere") return send(400, { ok: false, error: "Where did it sell?" });
         return send(200, { ok: true, item: sold(it, body.where, body.price, "Marked sold by you") });
       }
       if (c === "platform" && PLATFORMS.includes(d) && req.method === "POST") {
-        const body = await json(req), s = it.platforms[d];
+        const s = it.platforms[d];
         if (body.state === "live") {
           const url = String(body.url || "").trim();
-          if (url && !/^https:\/\/([a-z0-9-]+\.)*(depop|grailed|vinted)\.[a-z.]+\//i.test(url)) return send(400, { ok: false, error: "Paste the link to your listing on " + PLATFORM[d].name + "." });
+          if (url && !listingUrlOk(d, url)) return send(400, { ok: false, error: "Paste the link to your listing on " + PLATFORM[d].name + "." });
           Object.assign(s, { state: it.status === "sold" ? "delist" : "live", url: url || s.url, ref: refOf(d, url) || s.ref, msg: "" });
           logTo(it, "Live on " + PLATFORM[d].name + " (added by you)");
         } else if (body.state === "removed") { Object.assign(s, { state: "removed", msg: "" }); logTo(it, "Taken down on " + PLATFORM[d].name); }

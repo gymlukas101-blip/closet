@@ -7,13 +7,14 @@
 //   POST /api/settings/photoroom {value}   saved as "photoroomKey" (Photoroom has no free check call)
 //   POST /api/settings/mail {value: {user, pass, host?}}   signed in over IMAP first, then saved as "mail"
 //   POST /api/settings/<id> {remove: true} takes it out
+//   POST /api/settings/phone {reset: true}  a new phone link: every phone signed in with the old one is out (a lost phone)
 // config.json also holds "phoneKey", the secret in the phone link (server/main.js); it is made on first start.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { hostFor } from "./mail.js";
 
-export const SETTING_IDS = ["claude", "photoroom", "mail"];
+export const SETTING_IDS = ["claude", "photoroom", "mail", "phone"];
 const KEY_RE = /^[A-Za-z0-9_~.-]{20,200}$/;
 
 // true: signed in; false: refused; throws: couldn't reach it
@@ -70,6 +71,11 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
 
   async function save(id, b) {
     read(); // throws if config.json is broken, before anything is sent anywhere
+    if (id === "phone") {
+      if (!b.reset) throw say(400, "Send {reset: true} for a new phone link.");
+      update((c) => { c.phoneKey = crypto.randomBytes(24).toString("base64url"); });
+      return { msg: "New phone link made. Phones signed in before are signed out: scan the new code on yours." };
+    }
     if (b.remove) {
       update((c) => { delete c[{ claude: "anthropicKey", photoroom: "photoroomKey", mail: "mail" }[id]]; });
       onSaved(id);
