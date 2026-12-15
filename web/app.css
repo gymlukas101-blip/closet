@@ -278,7 +278,7 @@ svg { width: 1em; height: 1em; flex: none; }
 
 /* toast */
 .toast { position: fixed; z-index: 70; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 11px 18px 11px 14px; border-radius: 99px;
-  background: var(--glass); -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%); box-shadow: 0 12px 40px rgba(0,0,0,.18), 0 0 0 .5px var(--sep); font-size: 15px; font-weight: 600; animation: toastin .55s var(--spring) both; max-width: calc(100vw - 32px); }
+  background: var(--glass); -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%); box-shadow: 0 12px 40px rgba(0,0,0,.18), 0 0 0 .5px var(--sep); font-size: 15px; font-weight: 600; animation: toastin .55s var(--spring) both; width: max-content; max-width: calc(100vw - 32px); }
 .toast.out { animation: toastout .35s var(--ease) both; }
 .toast .ic { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--green); color: #fff; font-size: 13px; flex: none; }
 .toast.bad .ic { background: var(--red); }
