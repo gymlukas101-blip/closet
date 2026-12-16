@@ -17,7 +17,7 @@
 //   POST   /api/closet/items/<id>/photos        one photo (body: the JPEG/PNG/WebP bytes); the cut-out follows
 //   DELETE /api/closet/items/<id>/photos/<pid>
 //   POST   /api/closet/items/<id>/photos/<pid>/cut   remove the background again
-//   POST   /api/closet/items/<id>/fill          Claude fills in the listing and researches the price (takes ~30-90 s)
+//   POST   /api/closet/items/<id>/fill          the AI (ChatGPT, OpenAI or Claude) fills in the listing and researches the price (takes ~30-90 s)
 //   POST   /api/closet/items/<id>/publish {platforms?}   post (see "Posting" below)
 //   POST   /api/closet/items/<id>/sold {where, price?}   you sold it (also found by itself from sale e-mails)
 //   POST   /api/closet/items/<id>/platform/<p> {state: live|removed|off, url?}   what you did yourself on a marketplace
@@ -48,6 +48,7 @@ import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listi
   totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL } from "../web/logic.js";
 import { createCutout } from "./cutout.js";
 import { createClosetAI, aiError, MODEL } from "./ai.js";
+const AI_NAME = { chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" };
 import { createClosetMail } from "./mail.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -57,16 +58,16 @@ const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
 export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
-  ai = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
+  ai = null, chatgpt = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
   canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
   const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
   const JOBS = path.join(STATE, "jobs");
   fs.mkdirSync(PHOTOS, { recursive: true });
   let st = load();
   const cut = cutout || createCutout({ readCfg, log });
-  // CLOSET_AI_STUB (tests and screenshots only): a JSON file with a ready-made fill, returned after 4 s instead of asking Claude
+  // CLOSET_AI_STUB (tests and screenshots only): a JSON file with a ready-made fill, returned after 4 s instead of asking the AI
   const brain = ai || (process.env.CLOSET_AI_STUB ? { ready: () => true, fill: async () => { await new Promise((r) => setTimeout(r, 4000)); return { fill: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB, "utf8")), usage: { input: 0, output: 0, searches: 0 }, model: "stub" }; } }
-    : createClosetAI({ readCfg }));
+    : createClosetAI({ readCfg, chatgpt }));
   const sse = new Set();
   let saveT = null, pushT = null, mailStatus = { state: "off", msg: "" };
   const queue = []; let running = null; // posting jobs: { itemId, platform, mode }; running: the one being filled in now
@@ -102,7 +103,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     return {
       items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
       info: {
-        ai: { ready: brain.ready(), model: MODEL }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
+        ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
         platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) }])),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
       },
@@ -157,7 +158,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     put(it); return true;
   }
 
-  // ---------------------------------------------------------------- Claude
+  // ---------------------------------------------------------------- AI (ChatGPT, OpenAI or Claude: server/ai.js)
   async function fill(iid) {
     const it0 = find(iid);
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
@@ -171,7 +172,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const hint = {}; for (const k of it0.edited) hint[k] = it0[k];
       const r = await brain.fill(photos, hint);
       const it = find(iid); if (!it) return;
-      put(applyFill(it, r.fill, now().toISOString()));
+      put(applyFill(it, r.fill, now().toISOString(), AI_NAME[r.provider] || "AI"));
       log(`filled ${it.serial} (${r.usage.input} in, ${r.usage.output} out, ${r.usage.searches} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;

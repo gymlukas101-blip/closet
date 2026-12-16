@@ -57,7 +57,7 @@ function announce(prev, next) {
     const o = old.get(it.id); if (!o) continue;
     if (o.status !== "sold" && it.status === "sold") toast(`Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"} · ${it.title || it.serial}`, "ok", "💸");
     for (const p of PLATFORMS) if (o.platforms[p].state !== "live" && it.platforms[p].state === "live") toast(`Live on ${PLATFORM[p].name}`, "ok", "✓");
-    if (o.ai?.state === "working" && it.ai?.state === "done") toast("Filled in by Claude", "ok", "✦");
+    if (o.ai?.state === "working" && it.ai?.state === "done") toast(`Filled in by ${it.ai.by || "AI"}`, "ok", "✦");
   }
 }
 
@@ -314,10 +314,10 @@ function renderAI(it, box) {
   if (a.state === "working") {
     const small = h("small", null, AI_STEPS[0]); let k = 0;
     aiTimer = setInterval(() => { k = (k + 1) % AI_STEPS.length; small.style.opacity = "0"; setTimeout(() => { small.textContent = AI_STEPS[k]; small.style.opacity = "1"; }, 250); }, 2600);
-    box.replaceChildren(h("div", { class: "ai" }, h("span", { class: "orb" }), h("p", null, "Claude is filling this in", small)));
+    box.replaceChildren(h("div", { class: "ai" }, h("span", { class: "orb" }), h("p", null, `${aiName(S.info?.ai?.provider)} is filling this in`, small)));
   } else if (a.state === "error") box.replaceChildren(h("div", { class: "ai err" }, h("p", null, "Couldn't fill this in", h("small", null, a.msg)), h("button", { class: "small-btn", onclick: () => fillNow(it.id) }, "Try again")));
-  else if (a.state === "done") box.replaceChildren(h("div", { class: "ai done" }, h("span", { class: "orb", style: "background:linear-gradient(135deg,var(--purple),var(--blue))" }, "✦"), h("p", null, `Filled in by Claude ${ago(a.at)}`, a.notes ? h("small", null, a.notes) : null), h("button", { class: "small-btn", title: "Fill in again (your edits stay)", onclick: () => fillNow(it.id) }, "Redo")));
-  else box.replaceChildren(it.photos.length ? h("div", { class: "ai done" }, h("p", null, "Fill in with Claude", h("small", null, S.info.ai?.ready ? "Title, brand, origin, description and a researched price." : "Add a Claude key in Settings first.")), h("button", { class: "small-btn fill", onclick: () => fillNow(it.id) }, "Fill in")) : h("div"));
+  else if (a.state === "done") box.replaceChildren(h("div", { class: "ai done" }, h("span", { class: "orb", style: "background:linear-gradient(135deg,var(--purple),var(--blue))" }, "✦"), h("p", null, `Filled in by ${a.by || "AI"} ${ago(a.at)}`, a.notes ? h("small", null, a.notes) : null), h("button", { class: "small-btn", title: "Fill in again (your edits stay)", onclick: () => fillNow(it.id) }, "Redo")));
+  else box.replaceChildren(it.photos.length ? h("div", { class: "ai done" }, h("p", null, S.info.ai?.ready ? `Fill in with ${aiName(S.info.ai.provider)}` : "Fill in with ChatGPT", h("small", null, S.info.ai?.ready ? "Title, brand, origin, description and a researched price." : "Sign in with ChatGPT in Settings first.")), S.info.ai?.ready ? h("button", { class: "small-btn fill", onclick: () => fillNow(it.id) }, "Fill in") : h("button", { class: "small-btn fill", onclick: openSettings }, "Settings")) : h("div"));
 }
 const fillNow = (id) => run(() => api("POST", `/api/closet/items/${id}/fill`, {}));
 
@@ -454,6 +454,79 @@ function renderKit() {
     h("p", { class: "group-t" }, "Posted it? Paste the link"), h("div", { class: "group" }, h("div", { class: "cell" }, link, h("button", { class: "small-btn fill", onclick: () => run(async () => { await api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", url: link.value.trim() }); openItem(it.id); }) }, "Save")))));
 }
 
+// ------------------------------------------------------------------ the AI: Sign in with ChatGPT (or a key)
+// The sign-in itself happens on OpenAI's own page, in a small window: that page offers Continue with Google, Apple,
+// Microsoft or e-mail, and Google's page is Google's. The Closet never sees a password; the server gets the sign-in back
+// on 127.0.0.1 (server/openai.js), so it starts only on the computer the Closet runs on.
+let signin = null; // { win, until, timer } while waiting for OpenAI
+const aiName = (p) => ({ chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" }[p] || "AI");
+function centeredPopup(w, hgt) {
+  const left = Math.max(0, (screenX || 0) + ((outerWidth || w) - w) / 2), top = Math.max(0, (screenY || 0) + ((outerHeight || hgt) - hgt) / 2);
+  return `popup,width=${w},height=${hgt},left=${Math.round(left)},top=${Math.round(top)}`;
+}
+async function signInChatGPT() {
+  if (signin) { signin.win?.focus?.(); return; }
+  // open the window inside the click (a window opened after an await is blocked), then send it to OpenAI
+  const win = window.open("", "chatgpt-signin", centeredPopup(480, 720));
+  if (win) { try { win.document.title = "Sign in with ChatGPT"; const p = win.document.createElement("p"); p.textContent = "Opening ChatGPT…"; p.style.cssText = "font:16px -apple-system,system-ui,sans-serif;padding:28px;color:#86868b"; win.document.body.append(p); } catch {} }
+  let r;
+  try { r = await api("POST", "/api/settings/chatgpt", { start: true }); }
+  catch (e) { try { win?.close(); } catch {} toast(e.message, "bad"); return; }
+  if (win && !win.closed) win.location.href = r.url; else window.open(r.url, "_blank", "noopener");
+  signin = { win, until: Date.now() + 10 * 60000 };
+  renderSettingsSoon();
+  const tick = async () => {
+    if (!signin) return;
+    await loadConnect();
+    const c = connect.chatgpt || {};
+    if (c.connected && c.plan) { stopSignin(); toast(`Signed in to ChatGPT${c.email ? " as " + c.email : ""}`, "ok", "✓"); return; }
+    if ((!c.pending && c.error) || Date.now() > signin.until) { const msg = c.error || "The sign-in timed out. Try again."; stopSignin(); toast(msg, "bad"); return; }
+    if (!c.pending && !c.error && !c.connected) { stopSignin(); return; } // cancelled from another tab
+    signin.timer = setTimeout(tick, 1500);
+  };
+  signin.timer = setTimeout(tick, 1500);
+}
+function stopSignin() { if (!signin) return; clearTimeout(signin.timer); try { if (signin.win && !signin.win.closed) signin.win.close(); } catch {} signin = null; renderSettingsSoon(); }
+const renderSettingsSoon = () => { if (ui.sheet === "settings") renderSettings(); };
+let modelList = null;
+function aiGroup() {
+  const I = S.info || {}, c = connect.chatgpt || {}, onComputer = phone?.here === "computer";
+  const dot = (tone) => h("span", { class: "okdot " + tone });
+  const out = [h("p", { class: "group-t" }, "AI · fills in listings and prices")];
+  if (c.connected) {
+    const sel = h("select", { "aria-label": "Model", onchange: () => run(async () => { const r = await api("POST", "/api/settings/model", { value: sel.value }); toast(r.msg, "ok", "✓"); loadConnect(); }) },
+      h("option", { value: "" }, `Automatic${modelList?.automatic ? ` (${modelList.automatic})` : " (newest)"}`),
+      ...(modelList?.models || (connect.model ? [connect.model] : [])).map((m) => h("option", { value: m, selected: m === connect.model }, m)));
+    if (!modelList) { modelList = { models: null }; fetch("/api/settings/models").then((r) => r.json()).then((j) => { if (j.ok) { modelList = j; renderSettingsSoon(); } }).catch(() => {}); }
+    out.push(h("div", { class: "group" },
+      h("div", { class: "cell account" }, h("span", { class: "avatar" }, (c.name || c.email || "C").trim()[0].toUpperCase()),
+        h("span", { style: "flex:1;min-width:0" }, h("b", null, c.name || c.email || "ChatGPT"), h("small", null, c.plan ? `${c.email && c.name ? c.email + " · " : ""}Using your ChatGPT plan` : "“Use your ChatGPT plan” isn't allowed yet: sign in again")),
+        h("button", { class: "small-btn", onclick: () => run(async () => { const r = await api("POST", "/api/settings/chatgpt", { remove: true }); modelList = null; toast(r.msg, "ok", "✓"); loadConnect(); }) }, "Sign out")),
+      h("div", { class: "cell" }, h("label", null, "Model"), sel)),
+      h("p", { class: "hint" }, "Each item uses a little of your ChatGPT plan's allowance, which it shares with ChatGPT and Codex. To cap what the Closet may use, open ChatGPT › Settings › Connected apps."));
+  } else {
+    out.push(h("div", { class: "group siwc-card" },
+      h("div", { class: "siwc-top" }, h("b", null, "Let ChatGPT fill in your listings"), h("small", null, "It reads the tags, writes the title and description, and looks up what similar pieces sold for. It uses your ChatGPT Plus or Pro plan, with no API key and no extra bill.")),
+      signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
+        : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, "Sign in with ChatGPT"),
+      h("small", { class: "siwc-foot" }, onComputer ? "Next, OpenAI's window lets you continue with Google, Apple, Microsoft or your e-mail." : "Do this once on the computer the Closet runs on. Your phone uses it after that."),
+      c.error || c.broken ? h("small", { class: "siwc-err" }, c.error || "The ChatGPT sign-in has ended. Sign in again.") : null));
+  }
+  // other ways in
+  const ok = h("input", { type: "password", placeholder: connect.openai ? "OpenAI key saved" : "sk-…", autocomplete: "off", "aria-label": "OpenAI API key" });
+  const ck = h("input", { type: "password", placeholder: connect.claude ? "Claude key saved" : "sk-ant-…", autocomplete: "off", "aria-label": "Claude API key" });
+  const keyRow = (input, id, saved) => h("div", { class: "cell" }, input,
+    saved ? h("button", { class: "small-btn", onclick: () => run(async () => { const r = await api("POST", `/api/settings/${id}`, input.value.trim() ? { value: input.value.trim() } : { remove: true }); input.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, "Replace / remove")
+      : h("button", { class: "small-btn fill", onclick: () => run(async () => { const r = await api("POST", `/api/settings/${id}`, { value: input.value.trim() }); input.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, "Save"));
+  out.push(h("details", { class: "more", open: !c.connected && (connect.openai || connect.claude) ? true : null },
+    h("summary", null, "Other ways to connect", h("small", null, I.ai?.provider && I.ai.provider !== "chatgpt" ? `Using ${aiName(I.ai.provider)}` : "")),
+    h("div", { class: "group" },
+      h("div", { class: "cell" }, dot(connect.openai ? "ok" : "warn"), h("span", { style: "flex:1" }, "OpenAI API key", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, "No ChatGPT plan? A key from platform.openai.com, billed per item."))), keyRow(ok, "openai", connect.openai),
+      h("div", { class: "cell" }, dot(connect.claude ? "ok" : "warn"), h("span", { style: "flex:1" }, "Claude API key", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, "From platform.claude.com. Used only when ChatGPT and OpenAI aren't set up."))), keyRow(ck, "claude", connect.claude))));
+  out.push(h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Fill in new items by themselves"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: S.settings.autoFill !== false, onchange: (e) => run(() => api("POST", "/api/closet/settings", { autoFill: e.target.checked })) }), h("i")))));
+  return out;
+}
+
 // ------------------------------------------------------------------ settings
 function openSettings() { body.replaceChildren(); showSheet("settings"); if (location.hash !== "#settings") history.replaceState(null, "", "#settings"); renderSettings(); loadConnect(); }
 $("#open-settings").onclick = openSettings;
@@ -473,20 +546,13 @@ function phoneGroup() {
 function renderSettings() {
   if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing
   const I = S.info || {}, c = I.cutout || {}, m = I.mail || {};
-  const key = h("input", { type: "password", placeholder: "sk-ant-…", autocomplete: "off", "aria-label": "Claude API key" });
   const mu = h("input", { type: "email", placeholder: "you@gmail.com", autocomplete: "username", "aria-label": "E-mail address" });
   const mp = h("input", { type: "password", placeholder: "App password", autocomplete: "off", "aria-label": "App password" });
   const prefix = h("input", { type: "text", value: S.settings.prefix || "LB", maxlength: 4, "aria-label": "Serial prefix", onchange: () => run(() => api("POST", "/api/closet/settings", { prefix: prefix.value })) });
-  const auto = h("input", { type: "checkbox", checked: S.settings.autoFill !== false, onchange: () => run(() => api("POST", "/api/closet/settings", { autoFill: auto.checked })) });
   const dot = (tone) => h("span", { class: "okdot " + tone });
   const prk = h("input", { type: "password", placeholder: connect.photoroom ? "Photoroom key saved" : "Photoroom API key (optional)", autocomplete: "off", "aria-label": "Photoroom API key", oninput: () => { const b = prk.nextSibling; if (b && connect.photoroom) b.textContent = prk.value ? "Replace" : "Remove"; } });
   body.replaceChildren(head("Settings"),
-    h("p", { class: "group-t" }, "Claude · fills in listings and prices"),
-    h("div", { class: "group" },
-      h("div", { class: "cell" }, dot(connect.claude || I.ai?.ready ? "ok" : "warn"), h("span", { style: "flex:1" }, connect.claude ? "Key saved" : I.ai?.ready ? "Using this computer's sign-in" : "Not connected"), h("small", { style: "color:var(--label2)" }, I.ai?.model || "")),
-      h("div", { class: "cell" }, key, h("button", { class: "small-btn fill", onclick: () => run(async () => { const r = await api("POST", "/api/settings/claude", { value: key.value.trim() }); key.value = ""; toast(r.msg, "ok", "✓"); loadConnect(); }) }, connect.claude ? "Replace" : "Save"))),
-    h("p", { class: "hint" }, "Make a key at platform.claude.com › API keys (about $0.10–$0.25 an item), or run `ant auth login` on the computer the Closet runs on."),
-    h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Fill in new items by themselves"), h("label", { class: "switch" }, auto, h("i")))),
+    ...aiGroup(),
 
     ...phoneGroup(),
 

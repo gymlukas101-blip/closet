@@ -126,8 +126,8 @@ export function applyEdit(item, patch, at = new Date().toISOString()) {
   return { ok: true, item: it, changed };
 }
 
-// Claude's fill (server/closet.js asks; the shape is FILL_SCHEMA). Fields the user changed by hand stay as they are.
-export function applyFill(item, fill, at = new Date().toISOString()) {
+// The AI's fill (server/closet.js asks ChatGPT, OpenAI or Claude; the shape is FILL_SCHEMA). Fields the user changed by hand stay as they are.
+export function applyFill(item, fill, at = new Date().toISOString(), by = "AI") {
   const it = structuredClone(item), keep = new Set(it.edited);
   for (const k of TEXT_FIELDS) if (!keep.has(k) && typeof fill[k] === "string") it[k] = str(fill[k], LIMITS[k]).trim();
   if (!keep.has("category") && CATEGORIES.includes(fill.category)) it.category = fill.category;
@@ -147,10 +147,10 @@ export function applyFill(item, fill, at = new Date().toISOString()) {
     };
     if (!keep.has("price")) it.price = roundPrice(mid);
   }
-  it.ai = { state: "done", at, msg: "", notes: str(fill.notes, 600) };
+  it.ai = { state: "done", at, msg: "", notes: str(fill.notes, 600), by: str(by, 20) };
   if (it.status === "draft" && readyCheck(it).ok) it.status = "ready";
   it.updated = at;
-  it.log.push({ at, what: "Filled in by Claude" + (it.estimate ? ` · estimate $${it.estimate.low}–$${it.estimate.high}` : "") });
+  it.log.push({ at, what: `Filled in by ${str(by, 20) || "AI"}` + (it.estimate ? ` · estimate $${it.estimate.low}–$${it.estimate.high}` : "") });
   return it;
 }
 // a list price that reads like a person set it: under $20 whole dollars, else ending in 5 or 0
@@ -329,7 +329,7 @@ function sameListing(a, b) {
   catch { return false; }
 }
 
-// ------------------------------------------------------------------ the AI fill's shape (Claude's fill_listing tool)
+// ------------------------------------------------------------------ the AI fill's shape (OpenAI's JSON schema and Claude's fill_listing tool)
 export const FILL_SCHEMA = {
   type: "object", additionalProperties: false,
   required: ["title", "description", "brand", "category", "subcategory", "gender", "size", "color", "material", "origin", "condition", "era",

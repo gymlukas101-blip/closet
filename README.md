@@ -1,7 +1,7 @@
 # 👕 Closet
 
-Your clothes in one place. Take a photo, and the Closet removes the background, reads the labels, writes the title
-and description, finds the brand, size and country of origin, and researches a price from sold listings. Every item
+Your clothes in one place. Take a photo, and the Closet removes the background, has ChatGPT read the labels, write the title
+and description, find the brand, size and country of origin, and research a price from sold listings. Every item
 gets a serial number with a printable QR label. Post it to Depop, Grailed and Vinted from one screen; when it sells on
 one, the Closet marks it sold everywhere and tells you which listings to take down.
 
@@ -18,11 +18,35 @@ It runs on your own computer: a small Node server and a web page, with your phon
 
 | What | Why | How |
 |---|---|---|
-| **Claude** | Fills in listings and researches prices (about $0.10–$0.25 an item) | Run `ant auth login` on this computer, or paste an API key from platform.claude.com › API keys |
+| **ChatGPT** | Fills in listings and researches prices, on your ChatGPT plan | Press **Sign in with ChatGPT** on the computer the Closet runs on (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent |
 | **Marketplaces** | Posting to Depop and Grailed | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
+
+## Sign in with ChatGPT
+
+The Closet uses your ChatGPT Plus or Pro plan to read the photos and price each item: no API key and no separate bill.
+
+1. On the computer the Closet runs on, open Settings and press **Sign in with ChatGPT**.
+2. A small window opens on OpenAI's own sign-in page. Choose **Continue with Google** (or Apple, Microsoft or your
+   e-mail) and sign in there, then allow the Closet to use your ChatGPT plan.
+3. The window closes by itself and Settings shows your name. Your phone uses the same sign-in from then on.
+
+Your password only ever goes to OpenAI or Google; the Closet never sees it. It keeps a sign-in token in
+`config.json` (owner-only) and refreshes it by itself.
+
+- **What it costs:** each item uses a little of your plan's allowance, which is shared with ChatGPT and Codex. When
+  it's used up, the Closet says so and it frees up again later. To see or cap what the Closet may use, or to remove
+  it, open ChatGPT › Settings › Connected apps.
+- **Model:** Settings › Model. *Automatic* uses the newest full-size GPT model your plan offers.
+- **Why on the computer:** OpenAI sends the sign-in back to `http://127.0.0.1:5191` on that computer (port 5191
+  must be free; another free port is used if it isn't).
+- **No ChatGPT plan?** Settings › Other ways to connect takes an OpenAI API key (platform.openai.com, billed per use)
+  or a Claude API key. The Closet uses ChatGPT first, then the OpenAI key, then Claude.
+
+This uses OpenAI's self-serve "Sign in with ChatGPT" for free apps that run on your own computer. If the Closet is
+ever sold or hosted on a server for others, OpenAI asks for its partner program instead.
 
 ## How posting works, and why it isn't fully automatic
 
@@ -77,24 +101,29 @@ this computer only, start with `CLOSET_PHONE=off`.
 | `CLOSET_HOME` | see "Your data" | Keep your data in another folder |
 | `CLOSET_PHONE` | on | `off`: answer this computer only |
 | `CLOSET_BROWSER` | Chrome, else Playwright's Chromium | A Chromium to post with |
+| `CLOSET_SIGNIN_PORT` | 5191 | The port OpenAI's sign-in comes back to (on 127.0.0.1) |
 
 ## For developers
 
 ```
 server/main.js       the server: the site, the API, the phone link, QR codes
 server/closet.js     the inventory: items, photos, filling, posting queue, sales (routes listed at the top)
-server/settings.js   your keys (Claude, Photoroom, sale e-mails), checked before they are saved
-server/ai.js         Claude: reads the photos, searches sold listings, fills in the listing (claude-opus-5-5)
+server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom, sale e-mails), checked before saving
+server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
+server/ai.js         fills in the listing from the photos with a web price search: ChatGPT, else OpenAI, else Claude
 server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use
 server/mail.js       sale e-mails over IMAP
 server/post.mjs      the posting helper (Playwright, your signed-in browser profile)
 server/paths.js      where your data lives
 web/                 the site (no build step): index.html, app.js, app.css
 web/logic.js         rules shared by the site and the server: items, fees, listings per marketplace, sale matching
-tests/closet.mjs     npm test
+tests/closet.mjs     npm test: the inventory, settings, server and posting helper
+tests/openai.mjs     npm test: Sign in with ChatGPT and OpenAI against a stand-in OpenAI on this computer
 ```
 
 The item shape is at the top of `web/logic.js`.
 
-Claude calls use adaptive thinking, the web search tool and one strict tool (`fill_listing`). Server-side refusal
-fallbacks are on (`fallbacks: "default"`): if a request is declined, it is retried on a fallback model.
+OpenAI requests go to the Responses API with the photos, the `web_search` tool and a strict JSON schema
+(`FILL_SCHEMA` in `web/logic.js`), with `store: false`. If an account can't use web search or the schema, the request
+is sent again without it. Claude (the fallback) uses adaptive thinking, its web search tool and one strict tool
+(`fill_listing`), with server-side refusal fallbacks on.

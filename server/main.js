@@ -18,6 +18,7 @@ import QRCode from "qrcode";
 import { STATE, CONFIG } from "./paths.js";
 import { createCloset } from "./closet.js";
 import { createSettings } from "./settings.js";
+import { createChatGPT } from "./openai.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
@@ -28,8 +29,10 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 fs.mkdirSync(STATE, { recursive: true });
 let closet = null;
-const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); } });
-closet = createCloset({ ROOT, readCfg: settings.read });
+let chatgpt = null;
+const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); }, chatgpt: { start: (...a) => chatgpt.start(...a), signOut: (...a) => chatgpt.signOut(...a), status: () => chatgpt.status(), listModels: () => chatgpt.listModels() } });
+chatgpt = createChatGPT({ read: settings.read, update: settings.update, log: (m) => console.log("[closet]", m) });
+closet = createCloset({ ROOT, readCfg: settings.read, chatgpt });
 
 // this computer's Wi-Fi / LAN address, for the phone link: virtual adapters (VirtualBox, VMware, Hyper-V, WSL, Docker,
 // VPNs) are skipped, and Wi-Fi or Ethernet goes first

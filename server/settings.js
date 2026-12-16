@@ -1,8 +1,15 @@
-// Your keys: the Claude API key, an optional Photoroom key and the sale-e-mail sign-in, added from the site's Settings.
+// Your sign-ins and keys: Sign in with ChatGPT (or an OpenAI or Claude API key), an optional Photoroom key and the
+// sale-e-mail sign-in, added from the site's Settings.
 // They go only into config.json in the Closet's own folder (server/paths.js; owner-only, written whole through a
 // temporary file) and never come back out: not in an answer, the log or an error message.
 //
-//   GET  /api/settings                     what is set: { claude, photoroom, mail: "l…@gmail.com" | false, phone }
+//   GET  /api/settings                     what is set: { chatgpt: {connected, email, …}, openai, model, claude, photoroom, mail }
+//   POST /api/settings/chatgpt {start: true}  starts Sign in with ChatGPT (server/openai.js): answers {url} for the sign-in
+//                                          window. Only from this computer: OpenAI sends the browser back to 127.0.0.1.
+//   POST /api/settings/chatgpt {remove: true} signs out (and tells OpenAI to end the sign-in)
+//   POST /api/settings/openai {value}      an OpenAI API key, checked with OpenAI first (GET /v1/models), saved as "openaiKey"
+//   POST /api/settings/model {value}       the OpenAI model to use, "" for automatic (the newest); saved as "openaiModel"
+//   GET  /api/settings/models              the models the ChatGPT sign-in or the OpenAI key may use, for that choice
 //   POST /api/settings/claude {value}      checked with Anthropic first (GET /v1/models), then saved as "anthropicKey"
 //   POST /api/settings/photoroom {value}   saved as "photoroomKey" (Photoroom has no free check call)
 //   POST /api/settings/mail {value: {user, pass, host?}}   signed in over IMAP first, then saved as "mail"
@@ -13,8 +20,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { hostFor } from "./mail.js";
+import { fetchModels, pickModel } from "./openai.js";
 
-export const SETTING_IDS = ["claude", "photoroom", "mail", "phone"];
+export const SETTING_IDS = ["chatgpt", "openai", "model", "claude", "photoroom", "mail", "phone"];
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const KEY_RE = /^[A-Za-z0-9_~.-]{20,200}$/;
 
 // true: signed in; false: refused; throws: couldn't reach it
@@ -25,7 +34,8 @@ async function defaultImapCheck({ user, pass, host }) {
   catch (e) { try { c.close(); } catch {} if (e.authenticationFailed || /auth|credentials|login/i.test(String(e.responseText || e.message))) return false; throw new Error("unreachable"); }
 }
 
-export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch(...a), imapCheck = defaultImapCheck, onSaved = () => {}, timeoutMs = 15000 }) {
+export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch(...a), imapCheck = defaultImapCheck, onSaved = () => {}, timeoutMs = 15000,
+  chatgpt = null, api = process.env.CLOSET_OPENAI_API || "https://api.openai.com/v1" }) {
   const read = () => {
     if (!fs.existsSync(cfgPath)) return {};
     const c = JSON.parse(fs.readFileSync(cfgPath, "utf8").replace(/^﻿/, ""));
@@ -54,7 +64,8 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
   function status() {
     const c = safeRead();
     const mu = c.mail && typeof c.mail === "object" && c.mail.user ? String(c.mail.user) : "";
-    return { ok: true, claude: !!c.anthropicKey, photoroom: !!c.photoroomKey, mail: mu ? mu.replace(/^(.).*(@.*)$/, "$1…$2") : false };
+    return { ok: true, chatgpt: chatgpt ? chatgpt.status() : null, openai: !!c.openaiKey, model: typeof c.openaiModel === "string" ? c.openaiModel : "",
+      claude: !!c.anthropicKey, photoroom: !!c.photoroomKey, mail: mu ? mu.replace(/^(.).*(@.*)$/, "$1…$2") : false };
   }
 
   async function ask(url, headers) {
@@ -69,8 +80,32 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
     return k;
   };
 
-  async function save(id, b) {
+  async function save(id, b, req) {
     read(); // throws if config.json is broken, before anything is sent anywhere
+    if (id === "chatgpt") {
+      if (!chatgpt) throw say(404, "Sign in with ChatGPT isn't available here.");
+      if (b.remove) { const r = await chatgpt.signOut(); onSaved(id); return { msg: r.revoked ? "Signed out of ChatGPT." : "Signed out here. To be sure, remove the Closet in ChatGPT › Settings › Connected apps." }; }
+      if (!b.start) throw say(400, "Send {start: true} to sign in.");
+      if (!LOOPBACK.has(req?.socket?.remoteAddress)) throw say(409, "Sign in with ChatGPT on the computer the Closet runs on (OpenAI sends you back to that computer). Your phone uses it after that.");
+      return { url: (await chatgpt.start()).url, msg: "" };
+    }
+    if (id === "openai") {
+      if (b.remove) { update((c) => { delete c.openaiKey; }); onSaved(id); return { msg: "Removed." }; }
+      const key = cleanKey(b.value, "OpenAI API key");
+      if (!/^sk-/.test(key)) throw say(400, "An OpenAI API key starts with sk-. Copy it again from platform.openai.com › API keys.");
+      const r = await ask(api + "/models", { authorization: `Bearer ${key}`, accept: "application/json" });
+      if (!r) throw say(502, "Couldn't reach OpenAI to check the key, so nothing was saved. Try again in a minute.");
+      if (r.status === 401 || r.status === 403) throw say(400, "OpenAI didn't accept that key. Make a new one at platform.openai.com and copy all of it.");
+      if (!r.ok) throw say(502, `OpenAI answered ${r.status}, so nothing was saved. Try again in a minute.`);
+      update((c) => { c.openaiKey = key; }); onSaved(id);
+      return { msg: "OpenAI key saved. New photos get filled in and priced." };
+    }
+    if (id === "model") {
+      const v = String(b.value ?? "").trim();
+      if (v && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(v)) throw say(400, "That isn't a model name.");
+      update((c) => { if (v) c.openaiModel = v; else delete c.openaiModel; }); onSaved(id);
+      return { msg: v ? `Using ${v}.` : "Using the newest model automatically." };
+    }
     if (id === "phone") {
       if (!b.reset) throw say(400, "Send {reset: true} for a new phone link.");
       update((c) => { c.phoneKey = crypto.randomBytes(24).toString("base64url"); });
@@ -113,6 +148,13 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
   async function handle(req, res, parts) {
     const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(obj)); };
     if (req.method === "GET" && !parts[2]) return send(200, status());
+    if (req.method === "GET" && parts[2] === "models") {
+      try {
+        const c = safeRead();
+        const list = c.chatgpt?.access && chatgpt ? await chatgpt.listModels() : c.openaiKey ? await fetchModels(api, c.openaiKey, fetchImpl) : [];
+        return send(200, { ok: true, models: list.filter((m) => /^(gpt|o\d)/i.test(m)).slice(0, 60), automatic: pickModel(list) });
+      } catch (e) { return send(e.status && e.status < 600 && e.status >= 400 ? e.status : 502, { ok: false, error: e.message || "Couldn't list the models." }); }
+    }
     if (req.method !== "POST") return send(405, { ok: false, error: "POST only" });
     // a JSON content type forces a browser's CORS preflight, which this server never answers: other pages can't post here
     if (!/^application\/json/i.test(req.headers["content-type"] || "")) return send(415, { ok: false, error: "JSON only" });
@@ -127,7 +169,7 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
       });
     } catch { return send(400, { ok: false, error: "That wasn't valid." }); }
     try {
-      const r = await save(id, b && typeof b === "object" ? b : {});
+      const r = await save(id, b && typeof b === "object" ? b : {}, req);
       return send(200, { ...status(), ...r });
     } catch (e) {
       if (e.status) return send(e.status, { ok: false, error: e.message });
@@ -137,5 +179,5 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
     }
   }
 
-  return { handle, status, read: safeRead, phoneKey };
+  return { handle, status, read: safeRead, update, phoneKey };
 }

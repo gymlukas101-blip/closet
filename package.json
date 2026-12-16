@@ -2,12 +2,12 @@
   "name": "closet",
   "version": "1.0.0",
   "private": true,
-  "description": "Your clothes in one place: photograph an item, Claude writes the listing and prices it, post it to Depop, Grailed and Vinted, and see it sold everywhere.",
+  "description": "Your clothes in one place: photograph an item, ChatGPT writes the listing and prices it, post it to Depop, Grailed and Vinted, and see it sold everywhere.",
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server/main.js",
-    "test": "node tests/closet.mjs",
+    "test": "node tests/closet.mjs && node tests/openai.mjs",
     "browser": "playwright install chromium"
   },
   "dependencies": {

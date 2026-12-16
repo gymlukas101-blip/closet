@@ -319,3 +319,31 @@ svg { width: 1em; height: 1em; flex: none; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   .slide.cutting::after { display: none; }
 }
+
+/* ---------- Sign in with ChatGPT (Settings) */
+.siwc-card { padding: 18px 16px 16px; }
+.siwc-top b { display: block; font-size: 17px; }
+.siwc-top small { display: block; color: var(--label2); font-size: 14px; margin-top: 4px; line-height: 1.4; }
+.siwc { display: flex; width: 100%; align-items: center; justify-content: center; gap: 10px; height: 50px; margin-top: 16px; border-radius: 99px;
+  background: #000; color: #fff; font-size: 17px; font-weight: 600; letter-spacing: -.2px; transition: transform .3s var(--pop), opacity .2s, box-shadow .3s; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+.siwc:hover { box-shadow: 0 10px 26px rgba(0,0,0,.24); } .siwc:active { transform: scale(.97); }
+.siwc:disabled { opacity: .4; box-shadow: none; cursor: default; transform: none; }
+@media (prefers-color-scheme: dark) { .siwc { background: #fff; color: #000; box-shadow: none; } }
+.siwc-wait { display: flex; align-items: center; gap: 10px; height: 50px; margin-top: 16px; padding: 0 6px 0 16px; border-radius: 99px; background: var(--fill); font-size: 15px; animation: siwc-in .45s var(--pop); }
+.siwc-wait .spin { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--label3); border-top-color: var(--label); animation: spin .8s linear infinite; flex: none; }
+.siwc-wait .txt-btn { min-width: 0; padding: 6px 10px; font-size: 15px; }
+.siwc-foot { display: block; text-align: center; color: var(--label2); font-size: 13px; margin-top: 10px; }
+.siwc-err { display: block; text-align: center; color: var(--red); font-size: 13px; margin-top: 8px; }
+@keyframes siwc-in { from { opacity: 0; transform: scale(.96); } }
+.cell.account { padding-top: 10px; padding-bottom: 10px; }
+.cell.account b { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell.account small { display: block; color: var(--label2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(135deg, #10a37f, #0d8a6a); color: #fff; font-weight: 700; font-size: 16px; }
+.cell select { flex: 1; min-width: 0; border: 0; background: none; color: var(--label2); font-size: 16px; text-align: right; text-align-last: right; -webkit-appearance: none; appearance: none; padding: 12px 0; }
+details.more { margin-top: 14px; }
+details.more > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 6px 16px; color: var(--blue); font-size: 15px; cursor: pointer; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: "›"; display: inline-block; transition: transform .3s var(--pop); font-size: 18px; }
+details.more[open] > summary::before { transform: rotate(90deg); }
+details.more > summary small { margin-left: auto; color: var(--label2); }
+details.more[open] > .group { animation: siwc-in .4s var(--pop); }

@@ -214,3 +214,30 @@ Sources: https://registry.npmjs.org/@imgly/background-removal (README), https://
 - **Capture:** two file inputs, camera and library.
 
 Nothing here came from the user's memory, and I found nothing new worth saving to memory.
+
+## Sign in with ChatGPT (added December 2026)
+
+- **What it is:** OpenAI's "Sign in with ChatGPT" (announced at DevDay, September 29, 2026) lets an app use the
+  signed-in person's ChatGPT plan to call OpenAI models, instead of an API key. Usage counts against the plan's
+  allowance, shared with ChatGPT and Codex; the person can cap or remove each app in ChatGPT's settings.
+- **Self-serve vs partner:** free, open apps that run on the user's own computer may use it self-serve. Paid or
+  remotely hosted apps go through OpenAI's partner path (an interest form). The Closet is given away free and runs on
+  the owner's computer, so it uses self-serve.
+- **Protocol:** OAuth 2.0 authorization code with PKCE (S256) and OpenID Connect at `https://auth.openai.com`
+  (discovery at `/.well-known/openid-configuration`). The first sign-in uses client_id `dynamic_agent_client` with an
+  `agent_name_hint`; the callback returns the app's own client_id, which is reused from then on. The redirect must be
+  `http://127.0.0.1:<port>/...` (not `localhost`). Scopes: `openid profile email offline_access resource.invoke
+  chatgpt.tokens.use.direct`, resource `https://api.openai.com/v1`. Refresh tokens rotate. Calls go to
+  `POST https://api.openai.com/v1/responses` with the access token as a Bearer token.
+- **Errors:** `subscription_sharing_usage_limit_exceeded` (429, allowance used up), `subscription_sharing_user_not_eligible`,
+  `subscription_sharing_unsupported_capability`, and others; the Closet maps each to a plain message (`server/openai.js`).
+- **Licence note:** OpenAI's DevKit for this (github.com/openai/sign-in-with-chatgpt-devkit) is under a noncommercial
+  licence. It was read for the protocol only; no code from it is in the Closet. OpenAI's logo isn't used (brand rules),
+  so the button is plain text.
+- **Not checked from here:** this research session couldn't reach developers.openai.com, auth.openai.com or
+  api.openai.com. The protocol came from the DevKit's source and articles about the launch, and the Closet's sign-in
+  is tested against a stand-in server (`tests/openai.mjs`), not OpenAI itself. Model names change often, so the
+  Closet asks the account which models it may use and picks the newest full-size GPT model.
+- Sources: https://github.com/openai/sign-in-with-chatgpt-devkit (via GitHub),
+  https://thenewstack.io/sign-in-with-chatgpt/ (via search), https://flaviocopes.com/sign-in-with-chatgpt/ (via search),
+  https://developers.openai.com/ (via search).
