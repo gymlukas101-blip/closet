@@ -9,6 +9,7 @@ import path from "node:path";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { lanAddresses, awayAddress } from "../server/net.js";
 import {
   PLATFORMS, FEES, netOf, serialOf, SERIAL_RE, blankItem, applyEdit, applyFill, readyCheck, listingFor, markSold, statusFromPlatforms, totals,
   matches, parseSaleMail, matchSale, roundPrice, FILL_SCHEMA, orderedPhotos,
@@ -1014,6 +1015,16 @@ closet.stop(); srv.close();
   const qr = await get("/api/qr?u=" + encodeURIComponent("http://localhost/#item/it_1"));
   ok(qr.status === 200 && qr.body.startsWith("<svg"), "QR codes are drawn by the server");
   const ph = JSON.parse((await get("/api/phone")).body);
+  ok("away" in ph && (ph.away === null || /^http:\/\/100\.\d+\.\d+\.\d+:\d+\/pair\?key=/.test(ph.away)), "the from-anywhere link is there only with Tailscale");
+  {
+    const v4 = (address, internal = false) => ({ family: "IPv4", address, internal });
+    const win = { "Wi-Fi": [v4("192.168.1.20")], Tailscale: [{ family: "IPv6", address: "fd7a::1", internal: false }, v4("100.101.102.103")], "Loopback Pseudo-Interface 1": [v4("127.0.0.1", true)] };
+    const mac = { lo0: [v4("127.0.0.1", true)], en0: [v4("10.0.0.7")], utun3: [v4("100.64.0.9")], utun1: [{ family: "IPv6", address: "fe80::1", internal: false }] };
+    ok(awayAddress(win) === "100.101.102.103" && awayAddress(mac) === "100.64.0.9" && awayAddress({ tailscale0: [v4("100.127.255.1")] }) === "100.127.255.1", "Tailscale's address is found on Windows, Mac and Linux");
+    ok(lanAddresses(win)[0] === "192.168.1.20" && lanAddresses(mac)[0] === "10.0.0.7" && !lanAddresses(win).includes("100.101.102.103"), "…and the Wi-Fi link still uses the Wi-Fi address");
+    ok(awayAddress({ "Wi-Fi": [v4("192.168.1.20")] }) === null && awayAddress({ utun2: [v4("10.8.0.2")] }) === null && awayAddress({ tun0: [v4("100.128.0.1")] }) === null && awayAddress({ "Wi-Fi": [v4("100.70.1.1")] }) === null,
+      "no Tailscale, another VPN, or a provider's shared address: no from-anywhere link");
+  }
   ok(ph.here === "computer", "this computer sees the phone section");
   ok(fs.existsSync(path.join(home, "config.json")) || ph.on === false, "the phone key is made on first start");
   const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address;

@@ -10,7 +10,6 @@
 //   PORT=5190 (default)   CLOSET_HOME=<folder> (default: server/paths.js)   CLOSET_PHONE=off
 import http from "node:http";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -21,6 +20,7 @@ import { createSettings } from "./settings.js";
 import { createChatGPT } from "./openai.js";
 import { createLogos } from "./logos.js";
 import { createUpdater, RESTART_CODE } from "./update.js";
+import { lanAddresses, awayAddress } from "./net.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
@@ -44,19 +44,6 @@ setTimeout(() => chatgpt.keepAlive(), 60_000).unref();
 setInterval(() => chatgpt.keepAlive(), 6 * 3600_000).unref();
 const logos = createLogos({ dir: path.join(STATE, "logos") });
 
-// this computer's Wi-Fi / LAN address, for the phone link: virtual adapters (VirtualBox, VMware, Hyper-V, WSL, Docker,
-// VPNs) are skipped, and Wi-Fi or Ethernet goes first
-const VIRTUAL = /virtual|vbox|vmnet|vmware|hyper-v|vethernet|wsl|docker|veth|br-|tailscale|zerotier|utun|tun|tap|loopback/i;
-const REAL = /wi-?fi|wlan|wireless|^en\d|^eth|ethernet/i;
-function lanAddresses() {
-  const out = [];
-  for (const [name, list] of Object.entries(os.networkInterfaces())) {
-    if (VIRTUAL.test(name)) continue;
-    for (const a of list || []) if (a.family === "IPv4" && !a.internal && !/^169\.254\./.test(a.address) && !/^192\.168\.56\./.test(a.address)) out.push({ name, address: a.address });
-  }
-  out.sort((a, b) => (REAL.test(b.name) ? 1 : 0) - (REAL.test(a.name) ? 1 : 0));
-  return out.map((x) => x.address);
-}
 // the page a phone sees before it has the phone link (or with an old one): plain, in the Closet's look, light or dark
 const page = (title, text) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Closet</title>
 <style>body{margin:0;font:17px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:56px 24px;color:#1d1d1f;background:#f5f5f7;-webkit-font-smoothing:antialiased}
@@ -118,10 +105,12 @@ const server = http.createServer(async (req, res) => {
       if (parts[1] === "phone" && req.method === "GET") {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         if (!local) return res.end(JSON.stringify({ ok: true, here: "phone" }));
-        const ip = lanAddresses()[0];
+        const ip = lanAddresses()[0], away = awayAddress();
+        const link = (a) => (PHONE && a ? `http://${a}:${PORT}/pair?key=${settings.phoneKey()}` : null);
         // base: the address printed labels point at, so a phone can open them (localhost would mean the phone itself)
-        return res.end(JSON.stringify({ ok: true, here: "computer", on: PHONE && !!ip, base: PHONE && ip ? `http://${ip}:${PORT}` : null,
-          url: PHONE && ip ? `http://${ip}:${PORT}/pair?key=${settings.phoneKey()}` : null }));
+        // away: the same link over Tailscale, which works from anywhere
+        return res.end(JSON.stringify({ ok: true, here: "computer", on: PHONE && !!(ip || away), base: PHONE && ip ? `http://${ip}:${PORT}` : null,
+          url: link(ip), away: link(away) }));
       }
       res.writeHead(404, { "content-type": "application/json" }); return res.end('{"ok":false,"error":"not found"}');
     }

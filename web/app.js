@@ -1482,11 +1482,13 @@ function autopilotGroup() {
 function phoneGroup() {
   if (!phone || phone.here !== "computer") return [];
   if (!phone.on) return [h("p", { class: "group-t" }, "Phone"), h("p", { class: "hint" }, "Phone access is off, or this computer isn't on Wi-Fi. Connect this computer to Wi-Fi, then close the Closet's window and start it again, to add clothes with your phone's camera.")];
-  const qr = h("div", { class: "qr big" });
-  qrSvg(phone.url).then((svg) => { qr.innerHTML = svg; });
+  const cell = (url, title, text, what) => { const qr = h("div", { class: "qr big" }); qrSvg(url).then((svg) => { qr.innerHTML = svg; });
+    return h("div", { class: "cell phone-cell" }, qr, h("div", null, h("b", null, title), h("small", null, text), h("button", { class: "txt-btn", onclick: () => copy(url, what) }, "Copy link"))); };
   return [h("p", { class: "group-t" }, "Phone · add clothes with its camera"),
-    h("div", { class: "group" }, h("div", { class: "cell phone-cell" }, qr, h("div", null, h("b", null, "Scan with your phone's camera"), h("small", null, "Same Wi-Fi as this computer. Then Share › Add to Home Screen, and the Closet opens like an app."),
-      h("button", { class: "txt-btn", onclick: () => copy(phone.url, "Phone link") }, "Copy link")))),
+    h("div", { class: "group" },
+      phone.url ? cell(phone.url, "Scan with your phone's camera", "Same Wi-Fi as this computer. Then Share › Add to Home Screen, and the Closet opens like an app.", "Phone link") : null,
+      phone.away ? cell(phone.away, "From anywhere", "Works away from home, through Tailscale. Keep Tailscale on on your phone, and this computer on and awake.", "From-anywhere link") : null),
+    phone.away ? null : h("p", { class: "hint" }, "Want the Closet away from home? Install the free Tailscale app on this computer and on your phone, sign in to both with the same account, then open Settings again. A second code appears here that works from anywhere."),
     h("p", { class: "hint" }, "The link holds a private key: only share it with your own devices. Lost a phone? ",
       h("button", { class: "txt-btn", style: "font-size:inherit;padding:0", onclick: () => { if (!confirm("Make a new phone link? Every phone signed in now is signed out.")) return; run(async () => { const r = await api("POST", "/api/settings/phone", { reset: true }); toast(r.msg, "ok", "✓"); loadConnect(); }); } }, "Make a new link"))];
 }

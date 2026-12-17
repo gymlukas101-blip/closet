@@ -297,6 +297,11 @@ The phone link holds a private key: only your own devices should have it. A devi
 phone? Settings › Phone › **Make a new link** signs every phone out. To answer
 this computer only, start with `CLOSET_PHONE=off`.
 
+**Away from home.** The phone link works on the same Wi-Fi as the computer. To use the Closet from anywhere, install
+the free [Tailscale](https://tailscale.com/download) app on the computer and on your phone and sign in to both with
+the same account. Settings › Phone then shows a second code, **From anywhere**: scan it once and it works at home and
+away. The computer still has to be on and awake (set it never to sleep), and it uses the same private key.
+
 ## Options
 
 | Variable | Default | What it does |
