@@ -3,6 +3,7 @@
 import { postingPhotos, PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
+import { createAvatar, greet } from "./avatar.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -74,9 +75,41 @@ function connectLive() {
   live.es?.close();
   const es = new EventSource("/api/closet/events");
   live.es = es;
-  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); freshCode(); });
+  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); freshCode(); hello(); });
   es.onerror = () => { /* the browser reconnects by itself (retry: 2000) */ };
 }
+// ------------------------------------------------------------------ you: the avatar by the title, and the day's hello
+// The owner's avatar (web/avatar.js) sits by the title: it blinks, follows the pointer, waves when pressed and
+// cheers a sale. On the first open of each day it greets you full-screen with a line about the closet.
+const ownerName = () => (localStorage.getItem("closet-owner") ?? "Abhi").trim();
+let me = null;
+function mountMe() {
+  const slot = $("#me"); if (!slot || me) return;
+  me = createAvatar({ size: 64 }); slot.append(me.el);
+  slot.addEventListener("click", () => { me.play([["wow", 300], ["happy", 1300], ["wink", 800]]); me.wave(1700); });
+  slot.addEventListener("dblclick", () => hello(true));
+  slot.addEventListener("landed", () => { slot.classList.remove("away"); me.play([["happy", 900]]); });
+  addEventListener("pointermove", (e) => { const r = slot.getBoundingClientRect(); me.look((e.clientX - (r.left + 32)) / (innerWidth / 2), (e.clientY - (r.top + 32)) / (innerHeight / 2)); }, { passive: true });
+}
+function helloLine() {
+  const live = S.items.filter((i) => i.status === "listed").length, week = S.items.filter((i) => i.status === "sold" && i.sold?.at && Date.now() - Date.parse(i.sold.at) < 7 * 864e5);
+  const made = week.reduce((a, i) => a + (Number(i.sold.price) || 0), 0), n = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
+  if (!S.items.length) return "Your closet is ready. Add your first piece.";
+  const parts = [live ? `${n(live, "piece")} listed` : `${n(S.items.length, "piece")} in your closet`];
+  if (week.length) parts.push(`${week.length} sold this week${made ? " for " + usd(made) : ""}`);
+  return parts.join(" · ") + ".";
+}
+function hello(force = false) {
+  mountMe();
+  const day = new Date().toDateString();
+  if (!force && (ui.helloDone || localStorage.getItem("closet-hello") === day)) return;
+  ui.helloDone = true;
+  if (!force && (location.hash || document.querySelector("dialog[open]"))) return; // opened straight to an item (a scanned label): no hello over it
+  try { localStorage.setItem("closet-hello", day); } catch {}
+  $("#me").classList.add("away");
+  greet({ name: ownerName(), line: helloLine(), dock: $("#me") }) || $("#me").classList.remove("away");
+}
+
 // The Closet updates itself (server/update.js). When the server comes back as a newer version, the page loads the
 // new code by itself too: at once when nothing is open, else as soon as the open sheet is closed.
 function freshCode() {
@@ -108,6 +141,7 @@ function announce(prev, next) {
   const old = new Map(prev.items.map((i) => [i.id, i]));
   for (const it of next.items) {
     const o = old.get(it.id); if (!o) continue;
+    if (o.status !== "sold" && it.status === "sold") me?.play([["wow", 450], ["laugh", 1500], ["proud", 1100]]);
     if (o.status !== "sold" && it.status === "sold") toast(`Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"} · ${it.title || it.serial}`, "ok", "💸");
     for (const p of PLATFORMS) if (o.platforms[p].state !== "live" && it.platforms[p].state === "live") toast(`Live on ${PLATFORM[p].name}`, "ok", "✓");
     if (o.ai?.state === "working" && it.ai?.state === "done") toast(`Filled in by ${it.ai.by || "AI"}`, "ok", "✦");
@@ -1510,6 +1544,10 @@ function renderSettings() {
       h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, "Put the serial number in listings", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `Buyers see “Ref ${I.nextSerial || "CL-26-0001"}” at the end of the description. It helps the Closet find the item from a sale e-mail.`)),
         h("label", { class: "switch" }, h("input", { type: "checkbox", "aria-label": "Put the serial number in listings", checked: S.settings.showRef !== false, onchange: (e) => run(() => api("POST", "/api/closet/settings", { showRef: e.target.checked })) }), h("i")))),
 
+    h("p", { class: "group-t" }, "You"),
+    h("div", { class: "group" }, h("div", { class: "cell edit col-m" }, h("label", null, "Your name, for the hello each morning"),
+      h("input", { type: "text", value: ownerName(), maxlength: 24, "aria-label": "Your name", autocomplete: "off", onchange: (e) => { localStorage.setItem("closet-owner", e.target.value.trim()); toast("Saved", "ok", "✓"); } })),
+      h("button", { class: "cell", style: "color:var(--blue);width:100%;text-align:left", onclick: () => { closeSheet(); setTimeout(() => hello(true), 700); } }, "Play the hello")),
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),
     ...updateRows(),
