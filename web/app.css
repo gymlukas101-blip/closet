@@ -262,7 +262,8 @@ svg { width: 1em; height: 1em; flex: none; }
 
 /* price */
 .price-card { background: var(--bg2); border-radius: var(--r); padding: 18px 18px 16px; box-shadow: var(--card-shadow); margin-top: 18px; }
-.price-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.price-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 12px; }
+.price-top small { white-space: nowrap; }
 .price-big { display: flex; align-items: baseline; font-size: 44px; font-weight: 700; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
 .price-big span { font-size: 26px; margin-right: 2px; color: var(--label2); }
 .price-big input { width: 4.2ch; border: 0; outline: 0; background: none; font: inherit; letter-spacing: inherit; color: var(--label); padding: 0; field-sizing: content; min-width: 1.2ch; }
@@ -271,7 +272,7 @@ svg { width: 1em; height: 1em; flex: none; }
 .price-big.edit:hover input { border-bottom-color: var(--label2); } .price-big.edit input:focus { border-bottom: 2px solid var(--blue); }
 input.bad, .price-big.edit input.bad { color: var(--red); border-bottom-color: var(--red); }
 .range-t { margin: 16px 4px -8px; font-size: 13px; color: var(--label2); }
-.conf { font-size: 13px; font-weight: 600; padding: 4px 9px; border-radius: 99px; background: var(--fill2); color: var(--label2); }
+.conf { white-space: nowrap; margin-bottom: 8px; font-size: 13px; font-weight: 600; padding: 4px 9px; border-radius: 99px; background: var(--fill2); color: var(--label2); }
 .conf.high { color: var(--green); } .conf.medium { color: var(--orange); }
 .range { position: relative; height: 6px; border-radius: 3px; margin: 18px 4px 8px; background: linear-gradient(90deg, color-mix(in srgb, var(--blue) 30%, var(--fill)), var(--blue)); }
 .range i { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25), 0 0 0 .5px rgba(0,0,0,.05); transition: left .7s var(--spring); }
