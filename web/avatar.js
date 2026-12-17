@@ -18,7 +18,7 @@ export const POSES = {
   rest: {},
   happy: { smile: 1, open: 0.45, browL: 0.35, browR: 0.35, squint: 0.35, lift: 0.3 },
   laugh: { smile: 1, open: 0.9, browL: 0.5, browR: 0.5, squint: 0.8, lift: 0.6, tilt: -3 },
-  wink: { smile: 0.9, open: 0.15, blinkL: 1, browR: 0.6, browL: -0.2, tilt: 4, squint: 0.2 },
+  wink: { smile: 0.9, open: 0, blinkL: 1, browR: 0.6, browL: -0.2, tilt: 4, squint: 0.2 },
   wow: { smile: 0, open: 0.85, round: 1, browL: 1, browR: 1, lift: 0.5 },
   think: { smile: 0.1, lookX: 0.7, lookY: -0.6, browL: 0.9, browR: -0.3, browTilt: 0.5, mouthX: 0.6, tilt: -4 },
   shy: { smile: 0.7, lookX: -0.4, lookY: 0.5, browL: 0.3, browR: 0.3, browTilt: -0.6, tilt: 5 },
@@ -34,7 +34,7 @@ function crown() {
   let d = "";
   for (let i = 0; i < n; i++) { // each lock swells out, then ends in a point that leans with the sweep of the hair
     const a = a0 + ((a1 - a0) * i) / n, da = (a1 - a0) / n, b = pt(a, 65), top = Math.sin(((i + 2.5) / n) * Math.PI * 0.86);
-    const r = 68 + top * 9 + rnd() * 13, lean = 0.15 + rnd() * 0.75;
+    const r = 68 + top * 13 + rnd() * 13 - (i < 2 || i > n - 3 ? 12 : 0), lean = 0.15 + rnd() * 0.75;
     const t = pt(a + da * lean, r), c1 = pt(a + da * (lean - 0.4), r - 5), c2 = pt(a + da * (lean + 0.35), r - 8), nb = pt(a + da, 65 + rnd() * 3);
     d += (i ? "" : `M${f(b)}`) + `Q${f(c1)} ${f(t)}Q${f(c2)} ${f(nb)}`;
   }
@@ -43,7 +43,7 @@ function crown() {
 
 // the fringe: locks that fall over the forehead to the brows, longest between the eyes
 function fringe() {
-  const tips = [[173, 109], [162, 104], [151, 111], [139, 105], [125, 121], [112, 106], [101, 112], [90, 104], [79, 110], [68, 106]];
+  const tips = [[173, 109], [162, 104], [151, 111], [139, 105], [123, 126], [112, 106], [101, 112], [90, 104], [79, 110], [68, 106]];
   let d = "M186,120Q183,108 179,100";
   for (const [x, y] of tips) d += `L${x + 5},${y - 9}Q${x + 2.5},${y - 3} ${x},${y}Q${x - 1.5},${y - 5} ${x - 4.5},${y - 9}`;
   return d + "Q58,106 54,120C48,74 70,27 120,26C170,27 192,74 186,120Z";
@@ -52,18 +52,18 @@ function fringe() {
 function markup(k) {
   return `
 <defs>
-  <radialGradient id="${k}skin" cx="46%" cy="38%" r="72%"><stop offset="0" stop-color="#ba7e54"/><stop offset=".55" stop-color="#9f6742"/><stop offset="1" stop-color="#7a4829"/></radialGradient>
+  <radialGradient id="${k}skin" cx="46%" cy="38%" r="72%"><stop offset="0" stop-color="#ba7e54"/><stop offset=".55" stop-color="#9a6440"/><stop offset="1" stop-color="#7a4829"/></radialGradient>
   <linearGradient id="${k}neck" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7c4a2b"/><stop offset="1" stop-color="#9d6540"/></linearGradient>
   <linearGradient id="${k}hair" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a2e2b"/><stop offset=".45" stop-color="#1c1514"/><stop offset="1" stop-color="#0d0a0a"/></linearGradient>
   <linearGradient id="${k}tee" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2a2d"/><stop offset="1" stop-color="#0c0c0e"/></linearGradient>
-  <radialGradient id="${k}cheek" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#d9825f" stop-opacity=".42"/><stop offset="1" stop-color="#d9825f" stop-opacity="0"/></radialGradient>
+  <radialGradient id="${k}cheek" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#d9825f" stop-opacity=".26"/><stop offset="1" stop-color="#d9825f" stop-opacity="0"/></radialGradient>
   <radialGradient id="${k}iris" cx="42%" cy="38%" r="70%"><stop offset="0" stop-color="#5a3520"/><stop offset=".6" stop-color="#2e1a10"/><stop offset="1" stop-color="#170c07"/></radialGradient>
   <radialGradient id="${k}stud" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#fff"/><stop offset=".6" stop-color="#dfe6f0"/><stop offset="1" stop-color="#9aa7b8"/></radialGradient>
   <filter id="${k}soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="5"/></filter>
   <filter id="${k}soft2" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.2"/></filter>
   <clipPath id="${k}eyeL"><ellipse cx="98" cy="123" rx="12" ry="6.8"/></clipPath>
   <clipPath id="${k}eyeR"><ellipse cx="142" cy="123" rx="12" ry="6.8"/></clipPath>
-  <clipPath id="${k}head"><path d="M67,106C67,60 92,44 120,44C148,44 173,60 173,106C173,142 157,177 138,189C127,196 113,196 102,189C83,177 67,142 67,106Z"/></clipPath>
+  <clipPath id="${k}head"><path d="M67,106C67,60 92,44 120,44C148,44 173,60 173,106C173,144 158,180 141,193C130,201 110,201 99,193C82,180 67,144 67,106Z"/></clipPath>
   <clipPath id="${k}mouthc"><path data-p="mouthClip" d=""/></clipPath>
 </defs>
 <g data-p="all">
@@ -79,34 +79,34 @@ function markup(k) {
       <ellipse cx="174" cy="124" rx="9" ry="14" fill="#9c6340"/><ellipse cx="172.5" cy="124" rx="4.5" ry="8.5" fill="#7f4c2c" opacity=".55"/>
       <g data-p="studs"><circle cx="64" cy="136.5" r="2.9" fill="url(#${k}stud)"/><path d="M64,132.2L64.9,135.6L68.3,136.5L64.9,137.4L64,140.8L63.1,137.4L59.7,136.5L63.1,135.6Z" fill="#fff" opacity=".9"/><circle cx="176" cy="136.5" r="2.9" fill="url(#${k}stud)"/><path d="M176,132.2L176.9,135.6L180.3,136.5L176.9,137.4L176,140.8L175.1,137.4L171.7,136.5L175.1,135.6Z" fill="#fff" opacity=".9"/></g>
     </g>
-    <path d="M67,106C67,60 92,44 120,44C148,44 173,60 173,106C173,142 157,177 138,189C127,196 113,196 102,189C83,177 67,142 67,106Z" fill="url(#${k}skin)"/>
+    <path d="M67,106C67,60 92,44 120,44C148,44 173,60 173,106C173,144 158,180 141,193C130,201 110,201 99,193C82,180 67,144 67,106Z" fill="url(#${k}skin)"/>
     <g clip-path="url(#${k}head)">
       <ellipse cx="120" cy="200" rx="60" ry="30" fill="#6b3d22" opacity=".35" filter="url(#${k}soft)"/>
-      <ellipse cx="120" cy="178" rx="22" ry="15" fill="#2b1a11" opacity=".1" filter="url(#${k}soft)"/>
+      <path d="M76,158Q82,186 103,196Q120,203 137,196Q158,186 164,158" fill="none" stroke="#3a2418" stroke-width="10" opacity=".15" filter="url(#${k}soft2)"/>
       <ellipse cx="84" cy="146" rx="16" ry="12" fill="url(#${k}cheek)" data-p="cheekL"/><ellipse cx="156" cy="146" rx="16" ry="12" fill="url(#${k}cheek)" data-p="cheekR"/>
       <ellipse cx="104" cy="78" rx="26" ry="14" fill="#fff" opacity=".1" filter="url(#${k}soft)"/>
     </g>
     <g data-p="face">
-      <g data-p="eyeL"><g clip-path="url(#${k}eyeL)"><ellipse cx="98" cy="123" rx="12" ry="6.8" fill="#fbf7f2"/><g data-p="pupilL"><circle cx="98" cy="123" r="7.7" fill="url(#${k}iris)"/><circle cx="98" cy="123" r="3.5" fill="#0a0504"/><circle cx="95.8" cy="120.6" r="1.7" fill="#fff" opacity=".95"/></g>
+      <g data-p="eyeL" transform="translate(98 124) scale(1.12) translate(-98 -123)"><g clip-path="url(#${k}eyeL)"><ellipse cx="98" cy="123" rx="12" ry="6.8" fill="#fbf7f2"/><g data-p="pupilL"><circle cx="98" cy="123" r="7.7" fill="url(#${k}iris)"/><circle cx="98" cy="123" r="3.5" fill="#0a0504"/><circle cx="95.8" cy="120.6" r="1.7" fill="#fff" opacity=".95"/></g>
         <path data-p="lidL" d="" fill="#9a6340"/></g><path data-p="lashL" d="" fill="none" stroke="#1a1210" stroke-width="1.7" stroke-linecap="round"/></g>
-      <g data-p="eyeR"><g clip-path="url(#${k}eyeR)"><ellipse cx="142" cy="123" rx="12" ry="6.8" fill="#fbf7f2"/><g data-p="pupilR"><circle cx="142" cy="123" r="7.7" fill="url(#${k}iris)"/><circle cx="142" cy="123" r="3.5" fill="#0a0504"/><circle cx="139.8" cy="120.6" r="1.7" fill="#fff" opacity=".95"/></g>
+      <g data-p="eyeR" transform="translate(142 124) scale(1.12) translate(-142 -123)"><g clip-path="url(#${k}eyeR)"><ellipse cx="142" cy="123" rx="12" ry="6.8" fill="#fbf7f2"/><g data-p="pupilR"><circle cx="142" cy="123" r="7.7" fill="url(#${k}iris)"/><circle cx="142" cy="123" r="3.5" fill="#0a0504"/><circle cx="139.8" cy="120.6" r="1.7" fill="#fff" opacity=".95"/></g>
         <path data-p="lidR" d="" fill="#9a6340"/></g><path data-p="lashR" d="" fill="none" stroke="#1a1210" stroke-width="1.7" stroke-linecap="round"/></g>
       <path data-p="browL" d="M82.5,113.5Q83,109 88,108Q100,104.5 111.5,106.5Q114,107 113.8,110.5L113.5,113Q113,115.5 110,115Q98,113 87,116.5Q82.5,118 82.5,113.5Z" fill="#1a1210"/>
       <path data-p="browR" d="M157.5,113.5Q157,109 152,108Q140,104.5 128.5,106.5Q126,107 126.2,110.5L126.5,113Q127,115.5 130,115Q142,113 153,116.5Q157.5,118 157.5,113.5Z" fill="#1a1210"/>
-      <ellipse cx="98" cy="134.5" rx="13" ry="4" fill="#6b3d22" opacity=".28" filter="url(#${k}soft2)"/><ellipse cx="142" cy="134.5" rx="13" ry="4" fill="#6b3d22" opacity=".28" filter="url(#${k}soft2)"/>
+      <ellipse cx="98" cy="134.5" rx="13" ry="4" fill="#6b3d22" opacity=".36" filter="url(#${k}soft2)"/><ellipse cx="142" cy="135.5" rx="13" ry="4" fill="#6b3d22" opacity=".36" filter="url(#${k}soft2)"/>
       <path data-p="crease" d="M86,117.5Q98,113 110,117.5M130,117.5Q142,113 154,117.5" fill="none" stroke="#7a4829" stroke-width="1.3" stroke-linecap="round" opacity=".45"/>
       <g data-p="nose">
         <ellipse cx="120" cy="158.5" rx="14" ry="3.6" fill="#5e3319" opacity=".26" filter="url(#${k}soft2)"/>
         <path d="M113,128Q111,140 108,146" fill="none" stroke="#7a4829" stroke-width="5" stroke-linecap="round" opacity=".16" filter="url(#${k}soft2)"/>
-        <ellipse cx="109.5" cy="151" rx="5.4" ry="4.4" fill="#a16842"/><ellipse cx="130.5" cy="151" rx="5.4" ry="4.4" fill="#a16842"/>
-        <ellipse cx="120" cy="148" rx="9.8" ry="8.2" fill="#aa7049"/>
+        <ellipse cx="108" cy="151" rx="6.4" ry="4.8" fill="#9d6540"/><ellipse cx="132" cy="151" rx="6.4" ry="4.8" fill="#9d6540"/>
+        <ellipse cx="120" cy="148" rx="11.6" ry="8.4" fill="#a66d46"/><path d="M119,128L119,144" stroke="#c98f63" stroke-width="5" stroke-linecap="round" opacity=".3" filter="url(#${k}soft2)"/>
         <ellipse cx="113" cy="154.2" rx="3.2" ry="1.7" fill="#5e3319" opacity=".55"/><ellipse cx="127" cy="154.2" rx="3.2" ry="1.7" fill="#5e3319" opacity=".55"/>
         <ellipse cx="118" cy="143.5" rx="4.5" ry="5.5" fill="#fff" opacity=".2" filter="url(#${k}soft2)"/>
       </g>
       <path d="M102,163Q120,158.5 138,163" fill="none" stroke="#2b1a11" stroke-width="2.6" stroke-linecap="round" opacity=".13" filter="url(#${k}soft2)" data-p="tache"/>
       <g data-p="mouth">
         <path data-p="mouthIn" d="" fill="#4a1c1c"/>
-        <g clip-path="url(#${k}mouthc)"><path data-p="teeth" d="" fill="none" stroke="#fbfbf8" stroke-width="7" stroke-linecap="round"/><ellipse data-p="tongue" cx="120" cy="186" rx="9" ry="4.2" fill="#d8686f"/></g>
+        <g clip-path="url(#${k}mouthc)"><path data-p="teeth" d="" fill="#fbfbf8"/><ellipse data-p="tongue" cx="120" cy="186" rx="9" ry="4.2" fill="#d8686f"/></g>
         <path data-p="lipLow" d="" fill="none" stroke="#a15f5b" stroke-width="8" stroke-linecap="round"/><path data-p="lipShine" d="" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".2"/>
         <path data-p="lipUp" d="" fill="#844840"/>
         <path data-p="lipLine" d="" fill="none" stroke="#4a211d" stroke-width="1.8" stroke-linecap="round"/>
@@ -121,10 +121,9 @@ function markup(k) {
   </g>
   <g data-p="hand" opacity="0">
     <g data-p="handIn">
-      <rect x="185" y="182" width="22" height="90" rx="9" fill="#a86c45"/>
+      <rect x="185" y="180" width="22" height="58" rx="10" fill="#a86c45"/>
       <rect x="179" y="150" width="34" height="38" rx="13" fill="#b0744a"/>
-      <rect x="180" y="124" width="8.4" height="36" rx="4.2" fill="#b0744a"/><rect x="188.6" y="118" width="8.4" height="42" rx="4.2" fill="#b67a4f"/><rect x="197.2" y="120" width="8.4" height="40" rx="4.2" fill="#b0744a"/><rect x="205.6" y="128" width="8" height="32" rx="4" fill="#a86c45"/>
-      <rect x="168" y="150" width="9" height="26" rx="4.5" fill="#a86c45" transform="rotate(-28 176 172)"/>
+      <rect x="180" y="121" width="33" height="46" rx="13" fill="#b0744a"/><path d="M188.5,126L188.5,150M196.5,124L196.5,150M204.5,126L204.5,150" fill="none" stroke="#8a5431" stroke-width="1.3" stroke-linecap="round" opacity=".35"/><rect x="168" y="150" width="9" height="26" rx="4.5" fill="#a86c45" transform="rotate(-28 176 172)"/>
       <path d="M186,170Q196,178 207,170" fill="none" stroke="#8a5431" stroke-width="1.6" stroke-linecap="round" opacity=".5"/>
       
     </g>
@@ -152,7 +151,7 @@ export function createAvatar({ size = 120, idle = true } = {}) {
     P.hairBack.setAttribute("transform", `translate(${(-lx * 1.8).toFixed(2)},${(-ly * 0.8).toFixed(2)})`);
     P.ears.setAttribute("transform", `translate(${(-lx * 1.2).toFixed(2)},0)`);
     for (const [s, ex, b] of [["L", 98, c.blinkL], ["R", 142, c.blinkR]]) {
-      const shut = Math.min(1, Math.max(b, blink, 0.24 - c.round * 0.16 - Math.max(0, c['brow' + s]) * 0.1) + c.squint * 0.28), y = 114 + shut * 14.5, low = c.squint * 2.6 + (c.smile > 0.6 ? (c.smile - 0.6) * 3 : 0);
+      const shut = Math.min(1, Math.max(b, blink, 0.3 - c.round * 0.16 - Math.max(0, c['brow' + s]) * 0.1) + c.squint * 0.28), y = 114 + shut * 14.5, low = c.squint * 2.6 + (c.smile > 0.6 ? (c.smile - 0.6) * 3 : 0);
       // the upper lid comes down over the eye (and the lower one up a little in a smile)
       P["lid" + s].setAttribute("d", `M${ex - 14},108L${ex + 14},108L${ex + 14},${y.toFixed(2)}Q${ex},${(y + 3.2 * (1 - shut)).toFixed(2)} ${ex - 14},${y.toFixed(2)}Z M${ex - 14},${(133 - low).toFixed(2)}Q${ex},${(130.5 - low).toFixed(2)} ${ex + 14},${(133 - low).toFixed(2)}L${ex + 14},136L${ex - 14},136Z`);
       const ly2 = 115.6 + shut * 8.6, bow = 5.2 * (1 - shut) - shut * 1.8;
@@ -168,16 +167,17 @@ export function createAvatar({ size = 120, idle = true } = {}) {
     const inner = `${top}Q${(mx + w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${mx.toFixed(2)},${(my + up + o * 1.3).toFixed(2)}Q${(mx - w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${x0},${yc}Z`;
     P.lipLine.setAttribute("d", top);
     P.mouthIn.setAttribute("d", o > 0.6 ? inner : ""); P.mouthClip.setAttribute("d", o > 0.6 ? inner : "M0,0Z");
-    P.teeth.setAttribute("d", `M${(mx - w + 3).toFixed(2)},${(Number(yc) + 2.6).toFixed(2)}Q${mx.toFixed(2)},${(my + up * 0.9 + 2.6).toFixed(2)} ${(mx + w - 3).toFixed(2)},${(Number(yc) + 2.6).toFixed(2)}`); P.teeth.setAttribute("opacity", c.round > 0.5 ? 0 : 1);
+    P.teeth.setAttribute("d", `M${x0},${yc}Q${mx.toFixed(2)},${(my + up * 0.9).toFixed(2)} ${x1},${yc}L${x1},${(Number(yc) + 5.5).toFixed(2)}Q${mx.toFixed(2)},${(my + up * 0.9 + 6.5).toFixed(2)} ${x0},${(Number(yc) + 5.5).toFixed(2)}Z`); P.teeth.setAttribute("opacity", c.round > 0.5 ? 0 : 1);
     P.tongue.setAttribute("cy", (my + up + o * 1.3 + 1.5).toFixed(2));
-    const cy0 = my + up * 0.9 - c.round * o * 0.35, mid = (Number(yc) + cy0) / 2, lt = mid - 5.8 - c.round * 1.5, lw = w * 0.86, ly0 = my + up * 0.75 + o * 1.28 + 3.2;
+    const cy0 = my + up * 0.9 - c.round * o * 0.35, mid = (Number(yc) + cy0) / 2, lt = mid - 5.8 - c.round * 1.5, lw = w * 0.86, op = Math.min(1, o / 4), ly0 = 0.3 * Number(yc) + 0.7 * (my + up + o * 1.25) + 2.8 - op * 1.2;
     P.lipUp.setAttribute("d", `M${x0},${yc}Q${(mx - w * 0.5).toFixed(2)},${(lt - 0.6).toFixed(2)} ${(mx - 3.4).toFixed(2)},${lt.toFixed(2)}Q${mx.toFixed(2)},${(lt + 2).toFixed(2)} ${(mx + 3.4).toFixed(2)},${lt.toFixed(2)}Q${(mx + w * 0.5).toFixed(2)},${(lt - 0.6).toFixed(2)} ${x1},${yc}Q${mx.toFixed(2)},${cy0.toFixed(2)} ${x0},${yc}Z`);
-    P.lipLow.setAttribute("d", `M${(mx - lw * 0.7).toFixed(2)},${ly0.toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.32 + 5).toFixed(2)} ${(mx + lw * 0.7).toFixed(2)},${ly0.toFixed(2)}`);
-    P.lipShine.setAttribute("d", `M${(mx - 5).toFixed(2)},${(ly0 + 0.6).toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.32 + 4.2).toFixed(2)} ${(mx + 3).toFixed(2)},${(ly0 + 0.8).toFixed(2)}`);
+    P.lipLow.setAttribute("d", `M${(mx - lw * 0.7).toFixed(2)},${ly0.toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.3 + 6.4 - op * 2.6 + up * 0.25).toFixed(2)} ${(mx + lw * 0.7).toFixed(2)},${ly0.toFixed(2)}`);
+    P.lipLow.setAttribute("stroke-width", (8 - op * 3).toFixed(2)); P.lipShine.setAttribute("opacity", (0.2 * (1 - op)).toFixed(2)); P.tongue.setAttribute("opacity", c.open > 0.7 ? 1 : 0);
+    P.lipShine.setAttribute("d", `M${(mx - 5).toFixed(2)},${(ly0 + 1.6).toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.3 + 4.6 + up * 0.25).toFixed(2)} ${(mx + 3).toFixed(2)},${(ly0 + 1.6).toFixed(2)}`);
     P.cheekL.setAttribute("opacity", (0.55 + c.smile * 0.45).toFixed(2)); P.cheekR.setAttribute("opacity", (0.55 + c.smile * 0.45).toFixed(2));
     // the hand: comes up from below, then waves from the wrist
     const hv = c.wave; P.hand.setAttribute("opacity", Math.min(1, hv * 1.6).toFixed(2));
-    P.hand.setAttribute("transform", `translate(${(8 * (1 - hv)).toFixed(2)},${(70 * (1 - hv)).toFixed(2)})`);
+    P.hand.setAttribute("transform", `translate(${(10 + 8 * (1 - hv)).toFixed(2)},${(70 * (1 - hv)).toFixed(2)})`);
     P.handIn.setAttribute("transform", `rotate(${(hv > 0.5 ? Math.sin(t * 9) * 16 * waveOn + 6 : 6).toFixed(2)} 196 200)`);
   }
   function step(now) {
