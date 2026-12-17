@@ -11,11 +11,16 @@
 //           Post. When the page turns into a listing, the link is sent back. (The default.)
 //   auto:   the same, then presses Post itself, but only when every field was found; otherwise it falls back to assist.
 //   open:   opens a page (your listing) and waits for you to close the window.
+//   reprice: opens your listing's edit page and types the new price (job.price); presses Save itself, then checks
+//           the listing shows it. A field or button it can't find: it leaves the window to you ("review").
+//   delist: takes your listing down (sold elsewhere): Delete, then the confirm button; checks the page is gone. Can't
+//           find them: "needs" (you take it down yourself).
+//   Both run in a small window (background: started minimized) with your signed-in profile.
 //   stats:  opens your listing without a window (headless), reads the views, likes and offers the page shows, and
 //           whether it says sold or is gone (readPage), closes.
 //           The marketplaces show few numbers: Depop shows likes (views only on boosted listings), Vinted shows
 //           favourites ("interested"), Grailed hides most. Not checked against the live sites (docs/RESEARCH.md).
-// Prints one JSON line per step: { state: posting|review|live|needs|error|closed|stats, msg, url?, filled?, missed?,
+// Prints one JSON line per step: { state: posting|review|live|needs|error|closed|stats|repriced|removed, msg, price?, url?, filled?, missed?,
 // views?, likes?, offers? }.
 // Never types a password, never solves a check, never messages anyone. A sign-in page or a security check → "needs".
 import { browserDir } from "./paths.js";
@@ -100,7 +105,7 @@ async function launch(platform, o = {}) {
   const { chromium } = await import("playwright");
   const dir = o.profile || profileDir(platform);
   fs.mkdirSync(dir, { recursive: true });
-  const opts = { headless: !!o.headless, viewport: o.headless ? { width: 1280, height: 900 } : null, chromiumSandbox: process.env.CLOSET_NO_SANDBOX !== "1", args: o.headless ? [] : ["--start-maximized"] };
+  const opts = { headless: !!o.headless, viewport: o.headless ? { width: 1280, height: 900 } : null, chromiumSandbox: process.env.CLOSET_NO_SANDBOX !== "1", args: o.headless ? [] : [o.background ? "--start-minimized" : "--start-maximized"] };
   // CLOSET_BROWSER: a Chromium to use instead (a computer whose Playwright browsers sit somewhere else).
   // CLOSET_NO_SANDBOX=1: tests in a cloud container that runs as root only; a real run keeps Chromium's sandbox.
   if (process.env.CLOSET_BROWSER) return await chromium.launchPersistentContext(dir, { ...opts, executablePath: process.env.CLOSET_BROWSER });
@@ -144,6 +149,8 @@ export async function runJob(job) {
       await ctx.close().catch(() => {});
       return say({ state: "closed", msg: "" });
     }
+    if (job.mode === "reprice") return await reprice(job, P, ctx, page, finish, () => closed);
+    if (job.mode === "delist") return await delist(job, P, ctx, page, finish);
     if (job.mode === "open") {
       await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
       say({ state: "review", msg: "Opened. Close the window when you're done." });
@@ -195,6 +202,88 @@ export async function runJob(job) {
   } catch (e) {
     return finish({ state: "error", msg: String(e.message || e).split("\n")[0].slice(0, 200) });
   }
+}
+// ------------------------------------------------------------------ price changes and take-downs on your own listing
+// where the edit page is: an Edit link or button on the listing, else the marketplace's edit address (selectors.json)
+async function openEdit(page, P, url) {
+  const btn = await firstVisible(page, P.edit);
+  if (btn) { await btn.click().catch(() => {}); await page.waitForLoadState("domcontentloaded").catch(() => {}); await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {}); return true; }
+  if (P.editUrl) {
+    const [from, to] = P.editUrl, re = new RegExp(from);
+    if (re.test(url)) { await page.goto(url.replace(re, to), { waitUntil: "domcontentloaded", timeout: 45000 }); await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {}); return true; }
+  }
+  return false;
+}
+const dollars = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+// does the page show this price? "$45", "$45.00", "US$45", "45 $"
+const showsPrice = (text, price) => new RegExp(`(?:\\$|US\\$|USD\\s?)\\s?${dollars(price).replace(".", "\\.")}(?:\\.00)?(?!\\d)|(?<![\\d.])${dollars(price).replace(".", "\\.")}(?:\\.00)?\\s?\\$`).test(String(text || ""));
+async function guard(page, P, job) {
+  if (new RegExp(P.signedOut, "i").test(page.url()) || await page.locator("input[type=password]").first().isVisible().catch(() => false))
+    return { state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more. Sign in, and it tries again.` };
+  if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false))
+    return { state: "needs", code: "check", msg: "The site wants a security check. Solve it in the window, then close it.", keepOpen: true };
+  return null;
+}
+async function reprice(job, P, ctx, page, finish, isClosed) {
+  say({ state: "posting", msg: `Changing the price to $${dollars(job.price)}…` });
+  await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 });
+  await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+  const g = await guard(page, P, job); if (g) { const { keepOpen, ...o } = g; return finish(o, keepOpen); }
+  if (!(await openEdit(page, P, job.url))) return finish({ state: "needs", code: "edit", msg: "Couldn't find the listing's Edit button." });
+  const g2 = await guard(page, P, job); if (g2) { const { keepOpen, ...o } = g2; return finish(o, keepOpen); }
+  const field = await firstVisible(page, P.fields.price);
+  if (!field) return finish({ state: "needs", code: "edit", msg: "Couldn't find the price box on the edit page." });
+  await field.click().catch(() => {}); await field.fill(""); await sleep(200); await field.fill(dollars(job.price));
+  await sleep(400 + Math.random() * 400);
+  const save = await firstVisible(page, P.save);
+  if (save) {
+    await save.click().catch(() => {});
+    // saved: the page leaves the edit form (or the form says saved); then the listing must show the new price
+    const until = Date.now() + 20_000; const editUrl = page.url();
+    while (Date.now() < until && page.url() === editUrl && !(await page.getByText(/saved|updated/i).first().isVisible().catch(() => false))) await sleep(500);
+    await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    const text = await page.evaluate(() => document.querySelector("main")?.innerText || document.body?.innerText || "").catch(() => "");
+    if (showsPrice(text, job.price)) return finish({ state: "repriced", price: job.price, msg: "" });
+  }
+  // couldn't press Save, or the listing doesn't show the price yet: you check it in the window
+  if (job.headless) return finish({ state: "needs", code: "edit", msg: "Couldn't confirm the new price on the listing." });
+  say({ state: "review", msg: `Check the price ($${dollars(job.price)}) in the window, press Save, then close it.` });
+  const until = Date.now() + 15 * 60_000;
+  while (!isClosed() && Date.now() < until) await sleep(1000);
+  return finish({ state: "closed", msg: "" });
+}
+async function delist(job, P, ctx, page, finish) {
+  const goneNow = async () => {
+    let status = 0;
+    const on = (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); };
+    page.on("response", on);
+    try { await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }); } catch (e) { if (!/ERR_HTTP_RESPONSE_CODE_FAILURE/.test(e.message)) throw e; }
+    page.off("response", on);
+    if (status === 404 || status === 410) return true;
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    if (await guard(page, P, job)) return false; // a sign-in page or a check isn't 'gone'
+    const text = await page.evaluate(() => document.querySelector("main")?.innerText || document.body?.innerText || "").catch(() => "");
+    // a deleted listing sends you elsewhere (your shop, the home page) or says it's gone
+    return readPage(text, status) === "gone" || !new RegExp(P.listing).test(page.url()) && !new RegExp(job.listingRe || "^$").test(page.url());
+  };
+  say({ state: "posting", msg: "Taking it down…" });
+  if (await goneNow()) return finish({ state: "removed", msg: "It was already down." });
+  const g = await guard(page, P, job); if (g) { const { keepOpen, ...o } = g; return finish(o, keepOpen); }
+  let del = await firstVisible(page, P.delete);
+  if (!del && await openEdit(page, P, job.url)) del = await firstVisible(page, P.delete);
+  if (!del) return finish({ state: "needs", code: "delist", msg: "Couldn't find Delete on the listing. Take it down yourself." });
+  await sleep(500 + Math.random() * 500);
+  page.on("dialog", (d) => d.accept().catch(() => {})); // a browser "Are you sure?" box
+  await del.click().catch(() => {});
+  await sleep(800);
+  // the "Are you sure?" button: inside the dialog that opened, else anywhere
+  const dlg = page.locator("[role=dialog]:visible, [role=alertdialog]:visible, dialog[open], [aria-modal=true]:visible").last();
+  const yes = (await dlg.count().catch(() => 0) ? await firstVisible(dlg, P.confirm) : null) || await firstVisible(page, P.confirm);
+  if (yes) { await yes.click().catch(() => {}); await sleep(1500); }
+  await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+  if (await goneNow()) return finish({ state: "removed", msg: "" });
+  return finish({ state: "needs", code: "delist", msg: "Pressed Delete, but the listing still seems to be up. Check it yourself." });
 }
 async function waitClosed(ctx, isClosed, max) { const until = Date.now() + max; while (!isClosed() && Date.now() < until) await sleep(1000); if (!isClosed()) await ctx.close().catch(() => {}); }
 const cap = (s) => s[0].toUpperCase() + s.slice(1);

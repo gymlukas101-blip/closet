@@ -1,50 +1,169 @@
 {
-  "_note": "How server/post.mjs finds each sell form's fields. NOT checked against the live sites (they need a signed-in account): first guesses from labels and placeholders. A field it can't find is listed as 'fill this yourself', never guessed. To fix one, run a calibrate pass (node server/post.mjs --calibrate <platform>), which saves the form's labels and inputs to the private folder, then edit here. Each entry is a list tried in order: label:<regex>, placeholder:<regex>, css:<selector>, role:<role>:<name regex>.",
+  "_note": "How server/post.mjs finds each sell form's fields. NOT checked against the live sites (they need a signed-in account): first guesses from labels and placeholders. A field it can't find is listed as 'fill this yourself', never guessed. To fix one, run a calibrate pass (node server/post.mjs --calibrate <platform>), which saves the form's labels and inputs to the private folder, then edit here. Each entry is a list tried in order: label:<regex>, placeholder:<regex>, css:<selector>, role:<role>:<name regex>. edit/editUrl/save/delete/confirm (price changes and take-downs, added 2026-12-17) are first guesses too: the helper stops and asks you when one isn't found.",
   "depop": {
     "sell": "https://www.depop.com/products/create/",
     "signedOut": "(/login|/signup)",
     "listing": "^https://www\\.depop\\.com/products/(?!create)[^/?#]+",
     "fields": {
-      "description": ["label:^description", "css:textarea[name*=description i]", "css:textarea"],
-      "price": ["label:^(item )?price", "css:input[name*=price i]", "placeholder:^(0\\.00|price)"],
-      "brand": ["label:^brand", "placeholder:brand", "css:input[name*=brand i]"],
-      "size": ["label:^size", "role:combobox:^size"],
-      "condition": ["label:^condition", "role:combobox:^condition"],
-      "category": ["label:^category", "role:combobox:^category"],
-      "color": ["label:^colou?r", "role:combobox:^colou?r"]
+      "description": [
+        "label:^description",
+        "css:textarea[name*=description i]",
+        "css:textarea"
+      ],
+      "price": [
+        "label:^(item )?price",
+        "css:input[name*=price i]",
+        "placeholder:^(0\\.00|price)"
+      ],
+      "brand": [
+        "label:^brand",
+        "placeholder:brand",
+        "css:input[name*=brand i]"
+      ],
+      "size": [
+        "label:^size",
+        "role:combobox:^size"
+      ],
+      "condition": [
+        "label:^condition",
+        "role:combobox:^condition"
+      ],
+      "category": [
+        "label:^category",
+        "role:combobox:^category"
+      ],
+      "color": [
+        "label:^colou?r",
+        "role:combobox:^colou?r"
+      ]
     },
-    "submit": ["role:button:^(post|list|publish)( item| listing)?$"]
+    "submit": [
+      "role:button:^(post|list|publish)( item| listing)?$"
+    ],
+    "edit": [
+      "role:link:^edit( listing| item)?$",
+      "role:button:^edit( listing| item)?$"
+    ],
+    "editUrl": [
+      "^https://www\\.depop\\.com/products/(?!edit/)([^/?#]+).*$",
+      "https://www.depop.com/products/edit/$1/"
+    ],
+    "save": [
+      "role:button:^(save|save changes|update|update listing|update item)$"
+    ],
+    "delete": [
+      "role:button:^(delete|remove)( listing| item| this listing)?$",
+      "role:link:^(delete|remove)( listing| item)?$"
+    ],
+    "confirm": [
+      "role:button:^(yes|delete|confirm|remove)(,? delete| it| listing| item)?$"
+    ]
   },
   "grailed": {
     "sell": "https://www.grailed.com/sell/new",
     "signedOut": "(/users/sign_up|/login|signin)",
     "listing": "^https://www\\.grailed\\.com/listings/\\d+",
     "fields": {
-      "title": ["label:^(item name|title)", "placeholder:(item name|title)", "css:input[name*=title i]"],
-      "description": ["label:^description", "css:textarea[name*=description i]", "css:textarea"],
-      "price": ["label:^price", "css:input[name*=price i]"],
-      "brand": ["label:^designer", "placeholder:designer", "css:input[name*=designer i]"],
-      "size": ["label:^size", "role:combobox:^size"],
-      "condition": ["label:^condition", "role:combobox:^condition"],
-      "category": ["label:^(department|category)", "role:combobox:^(department|category)"],
-      "color": ["label:^colou?r", "css:input[name*=color i]"]
+      "title": [
+        "label:^(item name|title)",
+        "placeholder:(item name|title)",
+        "css:input[name*=title i]"
+      ],
+      "description": [
+        "label:^description",
+        "css:textarea[name*=description i]",
+        "css:textarea"
+      ],
+      "price": [
+        "label:^price",
+        "css:input[name*=price i]"
+      ],
+      "brand": [
+        "label:^designer",
+        "placeholder:designer",
+        "css:input[name*=designer i]"
+      ],
+      "size": [
+        "label:^size",
+        "role:combobox:^size"
+      ],
+      "condition": [
+        "label:^condition",
+        "role:combobox:^condition"
+      ],
+      "category": [
+        "label:^(department|category)",
+        "role:combobox:^(department|category)"
+      ],
+      "color": [
+        "label:^colou?r",
+        "css:input[name*=color i]"
+      ]
     },
-    "submit": ["role:button:^(publish|list item|post)$"]
+    "submit": [
+      "role:button:^(publish|list item|post)$"
+    ],
+    "edit": [
+      "role:link:^edit( listing)?$",
+      "role:button:^edit( listing)?$"
+    ],
+    "editUrl": [
+      "^(https://www\\.grailed\\.com/listings/\\d+).*$",
+      "$1/edit"
+    ],
+    "save": [
+      "role:button:^(save|save changes|update|update listing|publish)$"
+    ],
+    "delete": [
+      "role:button:^(delete|remove)( listing)?$",
+      "role:link:^(delete|remove)( listing)?$"
+    ],
+    "confirm": [
+      "role:button:^(yes|delete|confirm|remove)(,? delete| it| listing)?$"
+    ]
   },
   "vinted": {
     "sell": "https://www.vinted.com/items/new",
     "signedOut": "(/member/signup|/login|select_type)",
     "listing": "^https://www\\.vinted\\.[a-z.]+/items/\\d+",
     "fields": {
-      "title": ["label:^title", "css:input[name*=title i]", "css:[data-testid*=title] input"],
-      "description": ["label:^(describe|description)", "css:textarea[name*=description i]", "css:textarea"],
-      "price": ["label:^price", "css:input[name*=price i]"],
-      "brand": ["label:^brand", "css:input[name*=brand i]"],
-      "size": ["label:^size", "css:input[name*=size i]"],
-      "condition": ["label:^condition", "css:input[name*=status i]"],
-      "category": ["label:^category", "css:input[name*=catalog i]"],
-      "color": ["label:^colou?r", "css:input[name*=color i]"]
+      "title": [
+        "label:^title",
+        "css:input[name*=title i]",
+        "css:[data-testid*=title] input"
+      ],
+      "description": [
+        "label:^(describe|description)",
+        "css:textarea[name*=description i]",
+        "css:textarea"
+      ],
+      "price": [
+        "label:^price",
+        "css:input[name*=price i]"
+      ],
+      "brand": [
+        "label:^brand",
+        "css:input[name*=brand i]"
+      ],
+      "size": [
+        "label:^size",
+        "css:input[name*=size i]"
+      ],
+      "condition": [
+        "label:^condition",
+        "css:input[name*=status i]"
+      ],
+      "category": [
+        "label:^category",
+        "css:input[name*=catalog i]"
+      ],
+      "color": [
+        "label:^colou?r",
+        "css:input[name*=color i]"
+      ]
     },
-    "submit": ["role:button:^(upload|post|publish)$"]
+    "submit": [
+      "role:button:^(upload|post|publish)$"
+    ]
   }
 }

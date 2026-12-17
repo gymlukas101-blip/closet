@@ -355,7 +355,7 @@ export function totals(items, now = Date.now()) {
 export const fold = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ø/g, "o").replace(/æ/g, "ae").replace(/ß/g, "ss")
   .replace(/['’‘`´]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 export function matches(it, q, filter = "all") {
-  if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state)))) return false;
+  if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state) || it.platforms[p].priceDue != null))) return false;
   if (!q) return true;
   const hay = " " + fold([it.serial, it.title, it.brand, it.size, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era,
     it.description, ...(it.tags || [])].join(" ")) + " ";

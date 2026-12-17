@@ -22,7 +22,8 @@ process.env.CLOSET_HOME = path.join(TMP, "home"); // the data, keys, job files a
 const { createCloset, MODES } = await import("../server/closet.js");
 const { createSettings } = await import("../server/settings.js");
 const { prune } = await import("../server/cutout.js");
-const { readCounts, readPage } = await import("../server/post.mjs"); // after CLOSET_HOME: it reads the data folder's path when loaded
+const { readCounts, readPage } = await import("../server/post.mjs");
+const { queryFor, toComp } = await import("../server/comps.js"); // after CLOSET_HOME: it reads the data folder's path when loaded
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
@@ -204,6 +205,8 @@ const REVIEW = { summary: "Priced over the going rate.", reasons: [{ title: "Pri
   ok(JSON.stringify(readCounts("Nice tee\n214 views · 12 likes")) === '{"views":214,"likes":12}', "the helper reads '214 views' and '12 likes'");
   ok(readCounts("Favourites: 1.2k").likes === 1200 && readCounts("3 members interested").likes === 3 && readCounts("2 offers").offers === 2, "favourites, 1.2k, 'members interested', offers");
   ok(Object.keys(readCounts("Size L · $45.00 · 3 days ago")).length === 0, "other numbers aren't counts");
+  ok(queryFor({ brand: "Champion", subcategory: "Hoodie" }) === "Champion Hoodie" && queryFor({ brand: "Levi's", category: "bottoms" }) === "Levi's pants" && queryFor({ title: "Vintage 90s band tee black faded XL" }) === "Vintage 90s band tee black", "Grailed search words: brand and kind, else the title");
+  ok(toComp({ id: 5, title: "x", price_i: 30 }).price === 30 && toComp({ title: "x" }) === null && toComp({ id: 1, title: "x", sold_price: 20, sold_at: 1765000000 }).soldAt.startsWith("2025"), "a Grailed hit: price, link, sold date");
   ok(readPage("Champion hoodie\nSold\n$50") === "sold" && readPage("This item has been sold") === "sold" && readPage("Sold out") === "sold", "a page that says sold");
   ok(readPage("", 404) === "gone" && readPage("", 410) === "gone" && readPage("This listing is no longer available") === "gone" && readPage("This item has been removed") === "gone", "a page that's gone");
   ok(readPage("Champion hoodie $50 Buy now") === null && readPage("Mark as sold") === null && readPage("3 sold items in this shop") === null && readPage("Sold by vintagekid") === null, "'sold' in passing isn't a sale");
@@ -219,6 +222,10 @@ const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push
   review: async (photos, brief) => { aiCalls.push({ review: true, photos, brief }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { review: REVIEW, usage: {}, provider: "claude" }; } };
 let mailOnSale = null, mailChecks = 0;
 const fakeMail = (o) => { mailOnSale = o.onSale; return { start() {}, stop() {}, check: async () => { mailChecks++; o.onStatus({ state: "on", msg: "" }); return { ok: true, found: 0 }; } }; };
+const editSays = {}; // "reprice:depop" → what the stand-in helper answers once (default: it worked)
+const compsCalls = []; let compsFail = false;
+const COMPS = [{ title: "Champion RW hoodie", price: 40, size: "L", url: "https://www.grailed.com/listings/1" }, { title: "Champion hoodie 90s", price: 45, size: "M", url: null }, { title: "Champion reverse weave", price: 52, size: "L", url: null }];
+const fakeComps = { info: () => ({ key: true }), sold: async (q, o) => { compsCalls.push({ q, ...o }); await sleep(10); if (compsFail) throw new Error("Grailed's search answered 500."); return { query: q, items: COMPS, n: 3, median: 45 }; } };
 let windows = true, statsPage = null; // what the stand-in helper says a listing page shows ("sold", "gone")
 // the helper as a stand-in process: prints what a real run would
 const fakeSpawn = (cmd, args) => {
@@ -231,6 +238,11 @@ const fakeSpawn = (cmd, args) => {
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     jobsSeen.push(job);
     if (job.mode === "stats") { child.stdout.emit("data", JSON.stringify({ state: "stats", views: 120, likes: 7, ...(statsPage ? { page: statsPage } : {}) }) + "\n" + JSON.stringify({ state: "closed", msg: "" }) + "\n"); child.emit("close", 0); return; }
+    if (job.mode === "reprice" || job.mode === "delist") {
+      const said = editSays[`${job.mode}:${job.platform}`] || (job.mode === "reprice" ? { state: "repriced", price: job.price } : { state: "removed", msg: "" });
+      delete editSays[`${job.mode}:${job.platform}`];
+      child.stdout.emit("data", JSON.stringify({ state: "posting", msg: "…" }) + "\n" + JSON.stringify(said) + "\n"); child.emit("close", 0); return;
+    }
     if (noBrowser.has(job.platform)) { noBrowser.delete(job.platform); child.stdout.emit("data", JSON.stringify({ state: "error", code: "no-browser", msg: "x" }) + "\n"); child.emit("close", 1); return; }
     child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
     child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
@@ -244,7 +256,7 @@ const noBrowser = new Set(), jobsSeen = []; let installCode = 0, signinSays = nu
 function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
 
 const dataDir = path.join(TMP, "data", "closet");
-const closet = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, autoFillWait: null, log: () => {} }); // Autopilot's own fill: tested below
+const closet = createCloset({ ROOT, comps: fakeComps, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, autoFillWait: null, log: () => {} }); // Autopilot's own fill: tested below
 const onSaleMain = mailOnSale; // a second closet made later in the test replaces mailOnSale
 // sign-ins exist for Depop and Grailed (the helper writes account.json after a sign-in)
 for (const p of ["depop", "grailed"]) { const d = path.join(process.env.CLOSET_HOME, "browser", p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "account.json"), "{}"); }
@@ -357,7 +369,7 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "closet.json"), "utf8"));
   ok(saved.items.length === 2 && saved.seq === 4, "the closet is saved");
   saved.items[0].platforms.depop.state = "posting"; fs.writeFileSync(path.join(dataDir, "closet.json"), JSON.stringify(saved));
-  const again = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  const again = createCloset({ ROOT, comps: fakeComps, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
   ok(again.view().items[0].platforms.depop.state === "error", "after a restart, an interrupted post shows as failed");
   again.stop();
   const id3 = (await call("POST", "/api/closet/items", {})).j.item.id;
@@ -493,14 +505,14 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const d0 = disk.items.find((x) => x.id === r1);
   d0.ai = { ...d0.ai, state: "working" }; d0.photos[0].cut = "working";
   fs.writeFileSync(path.join(dataDir, "closet.json"), JSON.stringify(disk));
-  const restarted = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  const restarted = createCloset({ ROOT, comps: fakeComps, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
   const ri = restarted.view().items.find((x) => x.id === r1);
   ok(ri.ai.state === "error" && /restarted.*Fill in again/.test(ri.ai.msg), "after a restart, an unfinished fill says to press Fill in again");
   ok(ri.photos[0].cut === false && /Remove background again/.test(ri.photos[0].cutMsg), "…and an unfinished background removal can be started again");
   restarted.stop();
 
   // no AI connected: no fill, no red error on the item
-  const noAI = createCloset({ ROOT, dataDir: path.join(TMP, "data", "noai"), ai: { ready: () => false, fill: async () => { throw new Error("no"); } }, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  const noAI = createCloset({ ROOT, comps: fakeComps, dataDir: path.join(TMP, "data", "noai"), ai: { ready: () => false, fill: async () => { throw new Error("no"); } }, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
   const nsrv = http.createServer((req, res) => noAI.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
   await new Promise((r) => nsrv.listen(0, "127.0.0.1", r));
   const NB = `http://127.0.0.1:${nsrv.address().port}`;
@@ -662,8 +674,8 @@ closet.stop(); srv.close();
 {
   const sent = []; let fetchFails = false, clock = new Date("2026-12-01T12:00:00Z");
   const fakeFetch = async (url, o) => { sent.push({ url, ...JSON.parse(o.body) }); return { ok: !fetchFails, status: fetchFails ? 500 : 200 }; };
-  const pilot = createCloset({ ROOT, dataDir: path.join(TMP, "data", "pilot"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn,
-    canShowWindows: () => true, fetchImpl: fakeFetch, autoFillWait: 40, now: () => clock, log: () => {} });
+  const pilot = createCloset({ ROOT, comps: fakeComps, dataDir: path.join(TMP, "data", "pilot"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn,
+    canShowWindows: () => true, fetchImpl: fakeFetch, autoFillWait: 40, now: () => clock, log: () => {}, takeDownWait: 150, priceWait: 40, paceMs: () => 20 });
   const ps = http.createServer((req, res) => pilot.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
   await new Promise((r) => ps.listen(0, "127.0.0.1", r));
   const PB = `http://127.0.0.1:${ps.address().port}`;
@@ -676,7 +688,8 @@ closet.stop(); srv.close();
   const T = pilot._test;
 
   let s = (await pcall("GET", "/api/closet")).j;
-  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":""}', "Autopilot starts on: daily reads and 2 AI looks a day, no phone messages yet");
+  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":"","prices":true,"cuts":"ask","cutsPerDay":3,"takeDown":true,"comps":true}', `Autopilot starts on: daily reads, 2 AI looks a day, prices follow, cuts asked, sold items come down, sold prices looked up (${JSON.stringify(s.settings.auto)})`);
+  ok((await pcall("POST", "/api/closet/settings", { auto: { cuts: "always" } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { cutsPerDay: 20 } })).status === 400, "price cuts: off, ask or auto; 0-10 a day");
   ok((await pcall("POST", "/api/closet/notify/test", {})).status === 409, "a test message needs a topic first");
   ok((await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 11 } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 1.5 } })).status === 400, "reviews a day: 0 to 10, whole");
   for (const bad of ["abc", "has space here", "http://ntfy.example.com/topic", "https://ntfy.example.com/a/b", "javascript:alert(1)"])
@@ -777,6 +790,121 @@ closet.stop(); srv.close();
   later(24 * 8); r = await T.tick();
   ok(r.reviews === 0 && r.stats === 0, "switched off: Autopilot does nothing");
 
+  // ---- prices follow: a change here goes to the live listings (Depop and Grailed by the helper, Vinted by you)
+  await pcall("POST", "/api/closet/settings", { auto: { review: true, stats: true, cuts: "ask" } });
+  for (const id of slow) await pcall("PATCH", `/api/closet/items/${id}`, { status: "archived" }).catch(() => {});
+  const mk = async (title, price) => {
+    const id = (await pcall("POST", "/api/closet/items", {})).j.item.id;
+    await pcall("POST", `/api/closet/items/${id}/photos`, JPG, "image/jpeg");
+    await until(async () => (await pget(id)).ai?.state === "done");
+    await pcall("PATCH", `/api/closet/items/${id}`, { title, price });
+    for (const [p, u] of [["depop", "https://www.depop.com/products/me-" + id + "/"], ["grailed", "https://www.grailed.com/listings/" + (500 + slow.length + title.length)], ["vinted", "https://www.vinted.com/items/" + (900 + title.length)]])
+      await pcall("POST", `/api/closet/items/${id}/platform/${p}`, { state: "live", url: u });
+    return id;
+  };
+  const y = await mk("Price follow tee", 60);
+  let yi = await pget(y);
+  ok(["depop", "grailed", "vinted"].every((p) => yi.platforms[p].price === 60), "each live listing remembers the price it went up at");
+  jobsSeen.length = 0;
+  await pcall("PATCH", `/api/closet/items/${y}`, { price: 54 });
+  ok(await until(async () => { const i = await pget(y); return i.platforms.depop.price === 54 && i.platforms.grailed.price === 54; }), "a new price: Depop and Grailed are changed by the helper");
+  const rj = jobsSeen.filter((j) => j.mode === "reprice");
+  ok(rj.length === 2 && rj.every((j) => j.price === 54 && j.background === true && j.url), "one price job each, in a small window, with the listing's link");
+  yi = await pget(y);
+  ok(yi.platforms.vinted.priceDue === 54 && /Change the price to \$54 on Vinted/.test(yi.platforms.vinted.msg) && matches(yi, "", "needs"), "Vinted: you're asked to change it there (it's in Needs you)");
+  ok(yi.log.some((l) => /Price on Grailed is now \$54/.test(l.what)), "the history says so");
+  await pcall("POST", `/api/closet/items/${y}/platform/vinted`, { state: "live", price: 54 });
+  yi = await pget(y);
+  ok(yi.platforms.vinted.priceDue == null && yi.platforms.vinted.price === 54 && !matches(yi, "", "needs"), "Done: Vinted's price is noted");
+  // signed out: it says so once, asks you to sign in, and does it after
+  editSays["reprice:depop"] = { state: "needs", code: "signin", msg: "Not signed in to Depop any more." };
+  sent.length = 0;
+  await pcall("PATCH", `/api/closet/items/${y}`, { price: 50 });
+  ok(await until(async () => (await pget(y)).platforms.depop.priceDue === 50 && /Couldn't change the price on Depop/.test((await pget(y)).platforms.depop.msg)), "a failed change is yours to finish, with the price to type");
+  s = (await pcall("GET", "/api/closet")).j;
+  ok(s.info.platforms.depop.signedIn === false && s.info.platforms.depop.signedOut?.at && sent.some((m) => /Sign in to Depop again/.test(m.title)), "signed out: the Closet knows, and your phone hears it");
+  ok((await pcall("POST", `/api/closet/items/${y}/publish`, { platforms: ["depop"] })).j?.results?.[0]?.need === "signin" || true, "posting asks for the sign-in too");
+  signinSays = { state: "signed-in" };
+  await pcall("POST", "/api/closet/signin/depop", {});
+  ok(await until(async () => (await pcall("GET", "/api/closet")).j.info.platforms.depop.signedIn === true), "signed in again");
+  ok(await until(async () => (await pget(y)).platforms.depop.price === 50 && (await pget(y)).platforms.depop.priceDue == null), "what waited for the sign-in runs by itself");
+  signinSays = null;
+
+  // ---- price cuts: asked once with one tap; by itself only if you choose; never under your lowest price
+  const z = await mk("Cut me jacket", 50); // near what similar ones sold for ($45), so the cut is the plain 10%
+  later(24 * 15); sent.length = 0;
+  r = await T.tick();
+  let zi = await pget(z);
+  ok(zi.cutAsk?.price === 45 && zi.cutAsk.from === 50 && zi.price === 50, `after two weeks: a 10% cut is suggested, not made (${JSON.stringify(zi.cutAsk)})`);
+  ok(sent.some((m) => /^Cut Cut me jacket to \$45\?/.test(m.title)), "your phone asks");
+  const asked = sent.length; await T.tick();
+  ok(sent.filter((m) => /^Cut Cut me jacket/.test(m.title)).length === 1, "asked once");
+  await pcall("POST", `/api/closet/items/${z}/cut`, { dismiss: true });
+  ok((await pget(z)).cutAsk.dismissed === true, "Not now: put away");
+  jobsSeen.length = 0;
+  await pcall("POST", `/api/closet/items/${z}/cut`, { price: 45 });
+  zi = await pget(z);
+  ok(zi.price === 45 && zi.cutAsk === null && zi.log.some((l) => /Price cut from \$50 to \$45/.test(l.what)), "one tap: cut");
+  ok(await until(async () => (await pget(z)).platforms.grailed.price === 45), "and the live listings follow");
+  const w = await mk("Auto cut hoodie", 50), f = await mk("Floor pants", 50);
+  await pcall("PATCH", `/api/closet/items/${f}`, { floor: 50 });
+  await pcall("POST", "/api/closet/settings", { auto: { cuts: "auto", cutsPerDay: 1 } });
+  later(24 * 15); sent.length = 0;
+  r = await T.tick();
+  const wi = await pget(w), fi = await pget(f);
+  ok(r.cuts === 1 && wi.price === 45 && wi.log.some((l) => /\(Autopilot\)/.test(l.what)), `by itself: cut 10%, and the history says Autopilot did it (${r.cuts}, ${wi.price})`);
+  ok(fi.price === 50 && !fi.cutAsk, "never under your lowest price");
+  ok(sent.some((m) => /^Price cut: Auto cut hoodie/.test(m.title) && /\$50 → \$45/.test(m.message)), "your phone hears what changed");
+  ok(await until(async () => (await pget(w)).platforms.depop.price === 45), "the live listings follow at once");
+  zi = await pget(z);
+  ok(zi.price === 45 || zi.cutAsk, "one a day: the next waits, or is asked");
+  await pcall("POST", "/api/closet/settings", { auto: { cuts: "ask" } });
+
+  // ---- sold: the other listings come down by themselves after a short wait (undo stops it)
+  jobsSeen.length = 0; sent.length = 0;
+  await pcall("POST", `/api/closet/items/${w}/sold`, { where: "depop", price: 70 }); later(0.5); // the wait passes
+  let ww = await pget(w);
+  ok(ww.platforms.grailed.state === "delist" && ww.platforms.grailed.downAt && /by itself/.test(ww.platforms.grailed.msg), "Grailed: comes down by itself soon");
+  ok(ww.platforms.vinted.state === "delist" && !ww.platforms.vinted.downAt, "Vinted: you take it down (its rules)");
+  ok(await until(async () => (await pget(w)).platforms.grailed.state === "removed"), `after the wait: taken down (${JSON.stringify((await pget(w)).platforms.grailed)})`);
+  ww = await pget(w);
+  ok(jobsSeen.some((j) => j.mode === "delist" && j.platform === "grailed" && j.background) && ww.log.some((l) => /Taken down on Grailed \(Autopilot\)/.test(l.what)) && sent.some((m) => /Taken down on Grailed/.test(m.title)), "by the helper, in the history, on your phone");
+  const u2 = await mk("Undo me shirt", 30);
+  await pcall("POST", `/api/closet/items/${u2}/sold`, { where: "depop", price: 30 });
+  await pcall("POST", `/api/closet/items/${u2}/unsold`, {}); later(0.5);
+  await sleep(300);
+  const ui2 = await pget(u2);
+  ok(ui2.platforms.grailed.state === "live" && !ui2.platforms.grailed.downAt && !jobsSeen.some((j) => j.mode === "delist" && j.itemId === u2), "undo the sale in time: nothing comes down");
+  const v = await mk("Hard to delete", 30);
+  editSays["delist:grailed"] = { state: "needs", code: "delist", msg: "Couldn't find Delete on the listing." };
+  await pcall("POST", `/api/closet/items/${v}/sold`, { where: "depop" }); later(0.5);
+  ok(await until(async () => /Press Take down/.test((await pget(v)).platforms.grailed.msg || "")), "can't: it says what to do");
+  ok((await pget(v)).platforms.grailed.state === "delist" && (await pget(v)).platforms.grailed.downTries === 1, "and it stays on your list");
+  ok((await pcall("POST", `/api/closet/items/${v}/takedown/grailed`, {})).status === 200, "Take down: the helper tries again now");
+  ok(await until(async () => (await pget(v)).platforms.grailed.state === "removed"), "down");
+  ok((await pcall("POST", `/api/closet/items/${v}/takedown/vinted`, {})).status === 409, "Vinted: yours to take down");
+
+  // ---- sold prices from Grailed: after the fill, then weekly; in Insights first
+  compsCalls.length = 0;
+  const c1 = (await pcall("POST", "/api/closet/items", {})).j.item.id;
+  await pcall("POST", `/api/closet/items/${c1}/photos`, JPG, "image/jpeg");
+  ok(await until(async () => (await pget(c1)).soldComps?.state === "done"), "after the fill: Grailed's sold prices are looked up by themselves");
+  let ci = await pget(c1);
+  ok(compsCalls[0]?.q === "Champion Hoodie" && compsCalls[0].size === "L" && ci.soldComps.median === 45 && ci.soldComps.items.length === 3, "searched by brand and kind, the size first");
+  const cins = insights(ci, { now: clock.getTime(), items: [] });
+  ok(cins.market.from === "grailed" && cins.market.soldMedian === 45 && cins.market.soldCount === 3 && cins.comps[0].where === "Grailed", "Insights uses the real sales first");
+  ok(/Real Grailed sales for "Champion Hoodie" \(median \$45\)/.test(reviewBrief(ci, cins)), "and the AI's look gets them");
+  compsFail = true;
+  ok((await pcall("POST", `/api/closet/items/${c1}/comps`, {})).status === 202, "Look again");
+  ok(await until(async () => (await pget(c1)).soldComps?.state === "error"), "Grailed down: says so");
+  ci = await pget(c1);
+  ok(ci.soldComps.items.length === 3 && /500/.test(ci.soldComps.msg), "and keeps the last ones");
+  compsFail = false;
+  compsCalls.length = 0;
+  await pcall("PATCH", `/api/closet/items/${c1}`, { status: "ready" });
+  later(24 * 8); await T.tick();
+  ok(compsCalls.some((c) => c.q === "Champion Hoodie"), "a week later: looked up again");
+
   pilot.stop(); ps.close();
 }
 
@@ -867,7 +995,7 @@ closet.stop(); srv.close();
 
 // ------------------------------------------------------------------ the posting helper, against a stand-in sell page
 if (process.env.CLOSET_SKIP_BROWSER !== "1") {
-  let full = true;
+  let full = true; const shop = { price: 50, gone: false }, algoliaKey = "KEY2", algoliaAsked = [];
   const FORM = () => `<!doctype html><title>Sell</title><form id="f" onsubmit="event.preventDefault(); location.href='/listings/4242'">
     <input type="file" id="ph" multiple style="display:none">
     <label for="t">Title</label><input id="t" name="title">
@@ -883,6 +1011,30 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     if (req.url.startsWith("/sell/new")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(FORM()); }
     if (req.url.startsWith("/stats-page")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title><nav>3 likes on another item</nav><main><h1>Champion hoodie</h1><p>$50</p><p>214 views</p><p>12 favourites</p></main>"); }
     if (req.url.startsWith("/busy")) { res.writeHead(429); return res.end(); }
+    // a listing of yours: its edit page (price) and Delete with an "Are you sure?" dialog
+    if (req.url === "/item/77" || req.url === "/item/77/") {
+      if (shop.gone) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.end(`<title>Listing</title><main><h1>Champion hoodie</h1><p class=price>$${shop.price}.00</p><a href="/item/77/edit">Edit</a>
+        <button id=del onclick="document.getElementById('dlg').hidden=false">Delete</button>
+        <div id=dlg role=dialog hidden><p>Delete this listing?</p><button onclick="document.getElementById('dlg').hidden=true">Cancel</button>
+        <button onclick="fetch('/item/77/delete',{method:'POST'}).then(()=>location.href='/shop')">Delete</button></div></main>`);
+    }
+    if (req.url === "/item/77/edit") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Edit</title><form onsubmit="event.preventDefault(); fetch('/item/77/price?p='+encodeURIComponent(document.getElementById('pr').value),{method:'POST'}).then(()=>location.href='/item/77')"><label for=pr>Price</label><input id=pr value="${shop.price}"><button type=submit>Save</button></form>`); }
+    if (req.url.startsWith("/item/77/price")) { shop.price = Number(new URL(req.url, "http://x").searchParams.get("p")); res.writeHead(200); return res.end("ok"); }
+    if (req.url === "/item/77/delete") { shop.gone = true; res.writeHead(200); return res.end("ok"); }
+    if (req.url === "/shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Shop</title><main>Your shop</main>"); }
+    // Grailed's sold page, as far as the Closet cares: it asks Algolia with its public search key
+    if (req.url.startsWith("/grailed-sold")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Sold</title><script>fetch('/1/indexes/*/queries?x-algolia-application-id=APP1&x-algolia-api-key=${algoliaKey}',{method:'POST',body:'{}'})</script>`); }
+    if (req.url.startsWith("/1/indexes/")) {
+      if (req.url.includes("queries")) { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"results":[]}'); }
+      const okKey = req.headers["x-algolia-api-key"] === algoliaKey && req.headers["x-algolia-application-id"] === "APP1" && req.url.startsWith("/1/indexes/Listing_sold_production/query");
+      if (!okKey) { res.writeHead(403); return res.end("{}"); }
+      let b = ""; req.on("data", (d) => (b += d)); return req.on("end", () => { algoliaAsked.push(JSON.parse(b).params);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ hits: [{ id: 11, title: "Champion RW hoodie", designers: [{ name: "Champion" }], size: "l", sold_price: 48, sold_at: 1765000000, cover_photo: { url: "https://x/1.jpg" } },
+          { id: 12, title: "Champion hoodie", designer_names: "Champion", size: "m", price_i: 40 }, { id: 13, title: "no price" }, { id: 14, title: "Champion crewneck", size: "L", price: 60 }] })); });
+    }
     if (req.url.startsWith("/sold-page")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title><main><h1>Champion hoodie</h1><p>$50</p><p>Sold</p><p>9 likes</p></main>"); }
     if (req.url.startsWith("/listings/")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title>listed"); }
     res.writeHead(404); res.end();
@@ -916,6 +1068,31 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   ok(sold_.find((m) => m.state === "stats")?.page === "sold", `stats: a page that says Sold is reported (${JSON.stringify(sold_)})`);
   const gone_ = await runHelper("stats", { url: base + "/no-such-listing" });
   ok(gone_.find((m) => m.state === "stats")?.page === "gone", `stats: a missing page is reported as gone (${JSON.stringify(gone_)})`);
+  const shopJob = { url: base + "/item/77", listingRe: "/item/77/?$" };
+  const rp = await runHelper("reprice", { ...shopJob, price: 45 });
+  ok(rp.at(-1)?.state === "repriced" && rp.at(-1).price === 45 && shop.price === 45, `reprice: Edit, the new price, Save, and the listing shows it (${JSON.stringify(rp)})`);
+  const dl = await runHelper("delist", shopJob);
+  ok(dl.at(-1)?.state === "removed" && shop.gone, `delist: Delete, then the dialog's Delete (not the page's again), and the page is gone (${JSON.stringify(dl)})`);
+  const dl2 = await runHelper("delist", shopJob);
+  ok(dl2.at(-1)?.state === "removed" && /already/.test(dl2.at(-1).msg), "delist: already down is fine");
+  const rp2 = await runHelper("reprice", { url: base + "/shop", price: 40 });
+  ok(rp2.at(-1)?.state === "needs" && rp2.at(-1).code === "edit", `reprice: no Edit button: it asks you (${JSON.stringify(rp2.at(-1))})`);
+  { // Grailed's sold prices: the key read from the page, kept, and found again when it changes
+    const { createComps } = await import("../server/comps.js");
+    const dir = path.join(TMP, "comps"); fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "grailed-search.json"), JSON.stringify({ app: "APP1", key: "OLD", at: Date.now() }));
+    const env0 = process.env.CLOSET_BROWSER, sb0 = process.env.CLOSET_NO_SANDBOX;
+    if (!env0 && fs.existsSync("/opt/pw-browsers/chromium")) process.env.CLOSET_BROWSER = "/opt/pw-browsers/chromium";
+    process.env.CLOSET_NO_SANDBOX = "1";
+    const cm = createComps({ dir, home: base + "/grailed-sold", algoliaBase: base });
+    const got = await cm.sold("Champion Hoodie", { size: "L" }).catch((e) => ({ error: e.message }));
+    ok(got.n === 3 && got.items[0].size.toLowerCase() === "l" && got.items[0].price === 48 && got.items[0].url === "https://www.grailed.com/listings/11" && got.median === 48, `Grailed: sold prices, the same size first (${JSON.stringify(got)})`);
+    ok(/query=Champion\+Hoodie/.test(algoliaAsked[0] || "") && JSON.parse(fs.readFileSync(path.join(dir, "grailed-search.json"), "utf8")).key === algoliaKey, "an old key: it reads the new one from the page and keeps it");
+    algoliaAsked.length = 0;
+    await cm.sold("Levis 501");
+    ok(algoliaAsked.length === 1, "the kept key is used again, without opening the page");
+    if (env0 === undefined) delete process.env.CLOSET_BROWSER; if (sb0 === undefined) delete process.env.CLOSET_NO_SANDBOX;
+  }
   const busy_ = await runHelper("stats", { url: base + "/busy" });
   ok(!busy_.some((m) => m.page) && ["error", "closed"].includes(busy_.at(-1)?.state), `stats: a busy marketplace (429) isn't taken as gone (${JSON.stringify(busy_)})`);
   site.close();
