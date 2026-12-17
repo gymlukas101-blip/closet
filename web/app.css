@@ -659,8 +659,9 @@ dialog.gate[open] .gate-card { animation: gate-in .45s var(--spring); }
 .me.away { opacity: 0; }
 .me .memo { display: block; width: 64px; height: 76px; filter: drop-shadow(0 6px 10px rgba(0,0,0,.14)); }
 .memo { overflow: visible; }
+.hello:focus { outline: none; }
 .hello { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px; text-align: center; cursor: default;
-  background: color-mix(in srgb, var(--bg) 68%, transparent); -webkit-backdrop-filter: blur(34px) saturate(180%); backdrop-filter: blur(34px) saturate(180%);
+  background: color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: blur(34px) saturate(180%); backdrop-filter: blur(34px) saturate(180%);
   animation: hello-bg .5s var(--ease) both; }
 .hello-in { display: flex; flex-direction: column; align-items: center; max-width: min(620px, 100%); min-width: 0; margin-top: -4vh; }
 .hello-av { position: relative; animation: hello-pop .95s cubic-bezier(.2, 1.35, .35, 1) both; }

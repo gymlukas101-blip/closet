@@ -153,16 +153,18 @@ export function createCutout({ readCfg = () => ({}), fetchImpl = (...a) => globa
   let queue1 = Promise.resolve();
   function firstCut(src) {
     const job = queue1.then(() => new Promise((ok, bad) => {
-      const outPng = src + ".first.png";
+      const outPng = path.join(os.tmpdir(), `closet-cut-${process.pid}-${Date.now()}.png`);
       const p = spawn(process.execPath, [path.join(HERE, "cutout1.mjs"), engineDir, src, outPng], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let out = "", err = "";
       const timer = setTimeout(() => p.kill(), 3 * 60000);
       p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { err = (err + d).slice(-400); });
       p.on("error", (e) => { clearTimeout(timer); bad(e); });
-      p.on("close", (code) => {
+      p.on("close", (code, signal) => {
         clearTimeout(timer);
         let r = null; try { r = JSON.parse(out.trim().split("\n").pop()); } catch {}
         try {
+          // stopped from outside (too slow, out of memory): doing the same inside the server would take it down too
+          if (signal || code === null) throw Object.assign(new Error("Removing the background took too long on this photo."), { final: true });
           if (code !== 0 || !r?.ok) throw new Error(r?.error || err.trim().split("\n").pop() || "stopped (" + code + ")");
           ok(fs.readFileSync(outPng));
         } catch (e) { bad(e); } finally { fs.rmSync(outPng, { force: true }); }
@@ -197,6 +199,7 @@ export function createCutout({ readCfg = () => ({}), fetchImpl = (...a) => globa
         }
         try { png = await firstCut(src); }
         catch (e) { // its own process didn't work on this computer: do it here, as before
+          if (e.final) throw e;
           log("background remover, in its own process: " + (e.message || e));
           const { removeBackground, publicPath } = await loadLocal();
           const blob = await removeBackground(pathToFileURL(src).href, { publicPath, model: "medium", output: { format: "image/png", quality: 1 } });

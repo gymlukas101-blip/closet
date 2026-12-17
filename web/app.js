@@ -97,7 +97,7 @@ function helloLine() {
   if (!S.items.length) return "Your closet is ready. Add your first piece.";
   const mine = S.items.filter((i) => i.status !== "sold").length;
   const parts = [live ? `${n(live, "piece")} listed` : `${n(mine, "piece")} in your closet`];
-  if (week.length) parts.push(`${week.length} sold this week${made ? " for " + usd(made) : ""}`);
+  if (week.length) parts.push(`${week.length} sold this week${made ? " for " + usd(made, 0) : ""}`);
   return parts.join(" · ") + ".";
 }
 function hello(force = false) {
@@ -122,8 +122,10 @@ function freshCode() {
     return;
   }
   // the server started again (an update): load its code, unless something is open; then as soon as it's closed
-  if (a.boot !== ui.boot && !ui.sheet && !document.querySelector("dialog[open], .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
+  // …and not under someone's typing or in the middle of a search (the timer below tries again)
+  if (a.boot !== ui.boot && !ui.sheet && !ui.q && !document.activeElement?.matches?.("input, textarea, select") && !document.querySelector("dialog[open], .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
 }
+setInterval(freshCode, 4000);
 const sinceTxt = (iso) => { if (!iso) return "not yet"; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 function updateRows() {
   const a = S.info?.app; if (!a) return [];
@@ -180,7 +182,7 @@ function render() {
 }
 function renderStats() {
   const t = S.totals || {};
-  const cells = [["Items", t.all ?? 0, `${t.listed ?? 0} listed`], ["Listed value", usd(t.listedValue), "at your prices"], ["Sold this month", usd(t.month), `after fees · ${t.sold ?? 0} sold in all`], ["Profit", usd(t.profit), "after fees and what you paid", t.profit > 0]];
+  const cells = [["Items", t.all ?? 0, `${t.listed ?? 0} listed`], ["Listed value", usd(t.listedValue, 0), "at your prices"], ["Sold this month", usd(t.month, 0), `after fees · ${t.sold ?? 0} sold in all`], ["Profit", usd(t.profit, 0), "after fees and what you paid", t.profit > 0]];
   const box = $("#stats");
   box.hidden = !S.items.length; // an empty closet: four zeros say nothing, and the first-run card goes first
   if (box.children.length !== cells.length) box.replaceChildren(...cells.map(([k], i) => h("div", { class: "stat", style: `--i:${i}` }, h("small", null, k), h("b", null, ""), h("i", null, ""))));
@@ -1024,7 +1026,7 @@ function stripChart(it, ins, W) {
   if (band) svg.append(svgEl("rect", { class: "band", x: x(band[0]), y: Y - 18, width: x(band[1]) - x(band[0]), height: 36, rx: 8 }, svgEl("title", null, `Usual range: ${usd(band[0])} to ${usd(band[1])}`)));
   svg.append(svgEl("line", { class: "axis", x1: L, x2: R, y1: AX, y2: AX }));
   for (let v = lo; v <= hi + 1e-9; v += step) svg.append(svgEl("line", { class: "tick", x1: x(v), x2: x(v), y1: AX, y2: AX + 4 }),
-    svgEl("text", { class: "tick-l", x: x(v), y: AX + 17, "text-anchor": v === lo ? "start" : v >= hi - 1e-9 ? "end" : "middle" }, usd(v)));
+    svgEl("text", { class: "tick-l", x: x(v), y: AX + 17, "text-anchor": v === lo ? "start" : v >= hi - 1e-9 ? "end" : "middle" }, usd(v, 0)));
   if (lowest) svg.append(svgEl("line", { class: "floor", x1: x(lowest), x2: x(lowest), y1: AX - 8, y2: AX + 8 }),
     ...spread([{ x: x(lowest), text: `${lowWord} ${usd(lowest)}` }], 0, W).map((l) => svgEl("text", { class: "floor-l", x: l.left, y: H - 4 }, l.text)));
   const marks = [ins.price && { v: ins.price, cls: "yours", text: `${sold ? "Listed at" : "Yours"} ${usd(ins.price)}` }, sugg && { v: sugg, cls: "sugg", text: `${s.action === "offer" ? "Offer" : "Try"} ${usd(sugg)}` }].filter(Boolean);

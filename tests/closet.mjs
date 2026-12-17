@@ -498,6 +498,12 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const sItem = { ...blankItem({ id: "s", serial: "CL-26-0042", at: AT }), brand: "Comme des Garçons", title: "Levi's 501 jeans", description: "Selvedge denim from Japan" };
   ok(matches(sItem, "garcons") && matches(sItem, "Garçons") && matches(sItem, "levis") && matches(sItem, "LEVI'S 501") && matches(sItem, "selvedge"), "search ignores accents and apostrophes and looks in the description");
   ok(matches(sItem, "cl-26-0042") && !matches(sItem, "nike"), "…and still finds serials, and nothing else");
+  {
+    const sz = (size, extra = {}) => ({ ...sItem, title: "", brand: "", description: "", tags: [], size, ...extra });
+    ok(matches(sz("L"), "L") && !matches(sz("M"), "L") && matches(sz("XL"), "xl"), "a one-letter search is a size, not a letter in every serial number");
+    ok(matches(sz("32x34"), "32") && matches(sz("W32 L34"), "34") && matches(sz("US10"), "10") && !matches(sz("M"), "32") && !matches(sz("S", { brand: "H&M" }), "M"), "…a number finds sizes written any way (32x34, W32 L34, US10), and M isn't H&M");
+    ok(matches(sz("M", { brand: "Levi's" }), "le") && matches(sz("M"), "cl"), "…and two letters are the start of a word, so the list doesn't empty while typing");
+  }
 
   // a restart in the middle of a fill or a background removal never leaves it working forever
   closet.flush();

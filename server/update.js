@@ -179,6 +179,9 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
           const st = await git("status", "--porcelain"), br = await git("rev-parse", "--abbrev-ref", "HEAD");
           if (st.code !== 0 || st.out.trim() || br.out.trim() !== branch) { state = "yours"; msg = `This copy has changes of its own (or isn't on ${branch}), so it's left alone. Update it with git.`; return info(); }
           const lock0 = fs.existsSync(path.join(ROOT, "package-lock.json")) ? sha256(path.join(ROOT, "package-lock.json")) : "";
+          // nothing newer at this copy's own home (a fork, a mirror, or it is ahead): leave it, and save no copy for it
+          const fetched = await git("fetch", "origin", branch), behind = fetched.code === 0 ? await git("rev-list", "--count", "HEAD..FETCH_HEAD") : { code: 1, out: "" };
+          if (behind.code !== 0 || !(Number(behind.out.trim()) > 0)) { state = "yours"; msg = "This copy follows another home than the Closet's own (or is ahead of it), so it's left alone. Update it with git."; return info(); }
           await whenIdle();
           state = "updating"; msg = "Updating…";
           backupData(stateDir, "update-" + now().toISOString().slice(0, 19).replace(/[:T]/g, "-"));

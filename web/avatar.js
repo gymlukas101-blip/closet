@@ -109,7 +109,7 @@ function markup(k) {
       <g data-p="mouth">
         <path data-p="mouthIn" d="" fill="#4a1c1c"/>
         <g clip-path="url(#${k}mouthc)"><path data-p="teeth" d="" fill="#fbfbf8"/><ellipse data-p="tongue" cx="120" cy="186" rx="9" ry="4.2" fill="#d8686f"/></g>
-        <path data-p="lipLow" d="" fill="none" stroke="#a15f5b" stroke-width="8" stroke-linecap="round"/><path data-p="lipShine" d="" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".2"/>
+        <path data-p="lipLow" d="" fill="none" stroke="#9b6152" stroke-width="7.4" stroke-linecap="round"/><path data-p="lipShine" d="" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".2"/>
         <path data-p="lipUp" d="" fill="#844840"/>
         <path data-p="lipLine" d="" fill="none" stroke="#4a211d" stroke-width="1.8" stroke-linecap="round"/>
       </g>
@@ -123,9 +123,9 @@ function markup(k) {
   </g>
   <g data-p="hand" opacity="0">
     <g data-p="handIn">
-      <rect x="185" y="180" width="22" height="58" rx="10" fill="#a86c45"/>
+      <rect x="185" y="176" width="22" height="64" rx="10" fill="#a86c45" transform="rotate(16 196 182)"/>
       <rect x="179" y="150" width="34" height="38" rx="13" fill="#b0744a"/>
-      <rect x="180" y="121" width="33" height="46" rx="13" fill="#b0744a"/><path d="M188.5,126L188.5,150M196.5,124L196.5,150M204.5,126L204.5,150" fill="none" stroke="#8a5431" stroke-width="1.3" stroke-linecap="round" opacity=".35"/><rect x="168" y="150" width="9" height="26" rx="4.5" fill="#a86c45" transform="rotate(-28 176 172)"/>
+      <rect x="180" y="121" width="33" height="46" rx="13" fill="#b0744a"/><path d="M188.5,126L188.5,150M196.5,124L196.5,150M204.5,126L204.5,150" fill="none" stroke="#8a5431" stroke-width="1.3" stroke-linecap="round" opacity=".35"/><rect x="172" y="150" width="10" height="27" rx="5" fill="#a86c45" transform="rotate(-24 180 174)"/>
       <path d="M186,170Q196,178 207,170" fill="none" stroke="#8a5431" stroke-width="1.6" stroke-linecap="round" opacity=".5"/>
       
     </g>
@@ -164,7 +164,7 @@ export function createAvatar({ size = 120, idle = true } = {}) {
     P.browL.setAttribute("transform", `translate(0,${(-c.browL * 6).toFixed(2)}) rotate(${(-c.browTilt * 9 - c.browL * 2).toFixed(2)} 97 107)`);
     P.browR.setAttribute("transform", `translate(0,${(-c.browR * 6).toFixed(2)}) rotate(${(c.browTilt * 9 + c.browR * 2).toFixed(2)} 143 107)`);
     // the mouth: a line that curves into a smile, and opens (rounder for "oh!")
-    const w = 17 - c.round * 8 + c.smile * 3, mx = 120 + c.mouthX * 4, my = 168.5 - c.smile * 1.6, up = c.smile * 6.2 - c.round * 1.5, o = Math.max(0, c.open) * 10;
+    const w = 17 - c.round * 6.5 + c.smile * 3, mx = 120 + c.mouthX * 4, my = 168.5 - c.smile * 1.6, up = c.smile * 6.2 - c.round * 1.5, o = Math.max(0, c.open) * 10;
     const x0 = (mx - w).toFixed(2), x1 = (mx + w).toFixed(2), yc = (my - up * 0.55).toFixed(2), top = `M${x0},${yc}Q${mx.toFixed(2)},${(my + up * 0.9 - c.round * o * 0.35).toFixed(2)} ${x1},${yc}`;
     const inner = `${top}Q${(mx + w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${mx.toFixed(2)},${(my + up + o * 1.3).toFixed(2)}Q${(mx - w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${x0},${yc}Z`;
     P.lipLine.setAttribute("d", top);
@@ -236,7 +236,7 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
   const before = document.activeElement, behind = [...document.body.children].filter((x) => x !== wrap && !x.inert), scroll0 = document.documentElement.style.overflow;
   for (const x of behind) x.inert = true;
   document.documentElement.style.overflow = "hidden";
-  wrap.querySelector(".hello-go").focus({ preventScroll: true });
+  wrap.tabIndex = -1; wrap.focus({ preventScroll: true }); // focus is inside; the ring on Continue shows once Tab is pressed
   if (still) a.snap("happy");
   else { a.snap("wow"); a.play([["wow", 520], ["happy", 1500], ["laugh", 700], ["happy", 900], ["wink", 800], ["happy", 600]]); setTimeout(() => a.wave(2400), 500); }
   const move = (e) => { const r = a.el.getBoundingClientRect(); a.look((e.clientX - (r.left + r.width / 2)) / (innerWidth / 2), (e.clientY - (r.top + r.height / 2)) / (innerHeight / 2)); };
@@ -261,7 +261,7 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
       setTimeout(end, 900); // if the animation never reports back
     } else setTimeout(end, 420);
   };
-  const key = (e) => { if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); close(); } };
+  const key = (e) => { if (e.key === "Tab") { e.preventDefault(); wrap.querySelector(".hello-go").focus(); return; } if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); close(); } };
   addEventListener("keydown", key, true);
   wrap.addEventListener("click", close);
   const timer = setTimeout(close, stay);

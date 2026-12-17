@@ -359,11 +359,16 @@ export const fold = (s) => String(s ?? "").toLowerCase().normalize("NFD").replac
 export function matches(it, q, filter = "all") {
   if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state) || it.platforms[p].priceDue != null))) return false;
   if (!q) return true;
-  const hay = " " + fold([it.serial, it.title, it.brand, it.size, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era,
-    it.description, ...(it.tags || [])].join(" ")) + " ";
-  // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s")
-  // one or two letters (a size: "L", "XL") must be a whole word, or "L" would find every serial number
-  return fold(q).split(" ").filter(Boolean).every((w) => (w.length <= 2 ? hay.includes(" " + w + " ") : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
+  const rest = [it.title, it.brand, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era, it.description, ...(it.tags || [])];
+  const hay = " " + fold([it.serial, it.size, ...rest].join(" ")) + " ", size = " " + fold(it.size) + " ", words = " " + fold([it.size, ...rest].join(" ")) + " ";
+  // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s").
+  // Short ones are told apart, or "L" would find every serial number ("CL-…"): a number is a size or a year, found
+  // where no other digit touches it ("32" in "32x34", "W32 L34", not in "132"); one letter is a size ("L", "M"); two
+  // letters are a size ("XL") or the start of a word ("le" on the way to "Levi's").
+  const short = (w) => /^\d+$/.test(w) ? new RegExp(`(^|\\D)${w}(\\D|$)`).test(words)
+    : w.length === 1 ? size.includes(" " + w + " ") : size.includes(" " + w + " ") || hay.includes(" " + w);
+  if (fold(q).length > 2 && fold(it.serial).includes(fold(q))) return true; // a serial number, typed or scanned, whole or in part
+  return fold(q).split(" ").filter(Boolean).every((w) => (w.length <= 2 ? short(w) : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
 }
 
 // ------------------------------------------------------------------ sale e-mails
