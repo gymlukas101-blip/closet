@@ -212,7 +212,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (i < 0) return false;
     it.photos.splice(i, 1);
     for (const k of [".jpg", "-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(pid, k), { force: true });
-    if (it.cover === pid) it.cover = it.photos[0]?.id || null;
+    if (it.cover === pid) it.cover = (it.photos.find((p) => roleOf(p) === "item") || it.photos[0])?.id || null;
     if (it.status === "ready" && !readyCheck(it).ok) it.status = "draft";
     put(it); return true;
   }

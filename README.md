@@ -96,6 +96,38 @@ sites. A field the Closet can't find is listed as "fill this yourself", never gu
 
 The full research, with sources: [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## Photos: the piece, wear and tags
+
+Add as many photos as you like (up to 12). Under each item, **+** asks what the photos show:
+
+- **Photos of the piece**: the front, the back, details. Their background comes off.
+- **Wear or a flaw**: stains, holes, pilling, close up. Kept as taken, with a note if you like ("small stain on the left cuff").
+- **Tags and labels**: the brand label, size tag and care tag. Kept as taken.
+
+The AI is told what each photo shows, so it reads the size, material and "Made in" from the tags and names every flaw
+in the description. Buyers get them too, so nothing is a surprise. Depop takes only 4 photos a listing: it still gets
+your tag photo and a flaw photo. Tap a photo to change what it shows or to add a note.
+
+## Insights
+
+Every item has an **Insights** tab next to **Details**:
+
+- **At a glance**: days on the market, views, likes and offers, and a score for how complete the listing is.
+- **What to do now**: keep the price, send an offer to the people who liked it, or cut the price (never below your
+  lowest price or what you paid), with how to do it on each marketplace.
+- **Price against similar pieces**: what similar pieces sold for and are listed at, next to your price.
+- **Views and likes** over time. The marketplaces don't share these with apps, so you copy them from your listing
+  (Depop shows likes, and views only on boosted listings; Vinted shows favourites; Grailed shows little).
+  On the Closet computer, **Read them for me** opens each live listing out of sight and reads what the page shows.
+- **Why it might not be selling**: a checklist (photos, tags, wear, measurements, title words, price, how many
+  marketplaces, how long it's been up, the season), each with a button that fixes it.
+- **Ask AI for a deeper look**: ChatGPT looks at the photos, the listing, your numbers and today's sold prices, and
+  says why it hasn't sold, what to change, a better title and a price.
+- **Your track record**: how long your pieces of the same brand and kind took to sell, and how much under the first price.
+
+The rules and where they come from are in `web/insights.js` and docs/RESEARCH.md ("Insights"). Days to sell and likes
+per view are resellers' rules of thumb, not marketplace data.
+
 ## Labels and serial numbers
 
 Every item gets a serial number (like CL-26-0001; change the letters in Settings › Serial numbers). **Print label**
@@ -160,6 +192,7 @@ server/post.mjs      the posting helper (Playwright, your signed-in browser prof
 server/paths.js      where your data lives
 web/                 the site (no build step): index.html, app.js, app.css
 web/logic.js         rules shared by the site and the server: items, fees, listings per marketplace, sale matching
+web/insights.js      the Insights tab's rules: days listed, numbers, price suggestion, checks, the AI's review
 tests/closet.mjs     npm test: the inventory, settings, server and posting helper
 tests/openai.mjs     npm test: Sign in with ChatGPT and OpenAI against a stand-in OpenAI on this computer
 tests/logos.mjs      npm test: brand logos against a stand-in icon service

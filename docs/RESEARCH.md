@@ -241,3 +241,44 @@ Nothing here came from the user's memory, and I found nothing new worth saving t
 - Sources: https://github.com/openai/sign-in-with-chatgpt-devkit (via GitHub),
   https://thenewstack.io/sign-in-with-chatgpt/ (via search), https://flaviocopes.com/sign-in-with-chatgpt/ (via search),
   https://developers.openai.com/ (via search).
+
+## Insights: listing numbers, price cuts and why listings don't sell (checked 2026-12-17)
+
+The marketplace pages could not be opened from the research session (depop.com, depophelp.zendesk.com and others were
+blocked); facts come from search-result text of the pages named. "Official" means the platform's own help center.
+Nothing here was checked on a live, signed-in account.
+
+### Numbers a seller can see
+- **Depop:** likes are public. Seller **Shop stats** (Selling Hub, desktop) shows sales and listings, not per-listing
+  views; per-listing views and clicks show only for **boosted** listings (Depop product release, June 2025). An official
+  Selling API exists for approved partners only (partnerapi.depop.com); it has no likes or views endpoint.
+- **Grailed:** buyers favorite listings and are told of price drops and relists. No public API; whether a listing page
+  shows its favorites or views wasn't confirmed.
+- **Vinted:** the favourites count is public ("N members interested"); a public view count seems to be gone for buyers.
+  Vinted Pro's API is allowlist-only, EU/UK.
+- So the Closet takes the numbers you type, and its helper reads what your listing page shows (server/post.mjs
+  `stats`, best effort, never checked against the live sites).
+
+### Price cuts and offers
+- **Grailed (official):** a price drop of **10% or more** moves the listing to the top and notifies everyone who
+  favorited it. **Bump** once every 7 days in the first 30 days; after that only a 10% cut resurfaces it. **Smart
+  Pricing** (opt-in) cuts 10% a week down to your floor. **Send offer** goes to the last 100 who favorited it; binding
+  offers have 24 hours.
+- **Depop:** **Send offer** reaches likers and people who put it in their bag; they have 24 hours (Depop news, 2024).
+  No confirmed minimum discount. Depop suggests refreshing stale listings (new photos, description, price check).
+- **Vinted (official):** favouriters are told when the price drops; offers are one buyer at a time; Bump is paid
+  (3 or 7 days); discount out-of-season items.
+
+### Rules of thumb used (web/insights.js RULES)
+- Hold about 14 days, then cut about 10%; 20-25% by day 30 (voolist 2026); 10-15% a month (flipsail 2026); at 60+ days
+  the price is probably wrong; at 90+ days, go to your floor or bundle. The Closet cuts 10% from day 14, 15% from day 60,
+  20% from day 90, never twice in a week, never below your lowest price or the break-even after fees.
+- Days to sell (low-quality data): Grailed ~12, Depop 7-23, Vinted 3-14. The Closet uses "about 3 weeks".
+- Many views and few likes: the cover photo or the price (Which?). Many likes and no sale: the price (common advice,
+  no authoritative source). Boosts help only once photos and price are right (Which?).
+- Photos: Vinted (official) asks for the whole item first, daylight, close-ups of logos and labels, and any defects.
+  Photo limits: **Depop 4** (official; 8 in a limited test), Vinted 20, Grailed 25 (unconfirmed).
+- Measurements: Grailed reportedly says they make an item "40% more likely to sell" (not opened).
+- Season: coats and knits from September to February (Depop trend posts; Plott Data).
+- Fees unchanged since docs above; Depop's boost fee is 12% from 23 March 2026; Vinted's buyer fee is now called the
+  "Vinted fee" (October 2026).

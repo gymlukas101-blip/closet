@@ -572,6 +572,10 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const n1 = cutCalls.length;
   await call("PATCH", `/api/closet/items/${x}/photos/${front}`, { role: "item" });
   ok((await get(x)).photos.find((p) => p.id === front).cut === true && cutCalls.length === n1, "back to the piece: its earlier cut-out comes back, no new cut");
+  const extra = await up(x, "tag"); await call("PATCH", `/api/closet/items/${x}`, { photoOrder: [extra, ...(await get(x)).photos.map((p) => p.id).filter((p) => p !== extra)] });
+  await call("DELETE", `/api/closet/items/${x}/photos/${back}`);
+  ok((await get(x)).cover === front, "the cover removed: the next photo of the piece takes over, not a tag");
+  await call("DELETE", `/api/closet/items/${x}/photos/${extra}`);
   aiCalls.length = 0;
   await closet._test.fill(x);
   const sent = aiCalls[0].photos;
@@ -600,7 +604,7 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   it = await get(x);
   ok(it.review.summary && it.review.price === 45 && it.review.reasons.length === 1 && /Looked over/.test(it.log.at(-1).what), "saved with its price and reasons, and in the history");
   const asked = aiCalls.find((a) => a.review);
-  ok(asked && asked.photos.length === 4 && /Price now: \$50/.test(asked.brief) && /1204 views/.test(asked.brief), "the AI got the photos, the price and your numbers");
+  ok(asked && asked.photos.length === 3 && /Price now: \$50/.test(asked.brief) && /1204 views/.test(asked.brief), "the AI got the photos, the price and your numbers");
   aiMode = "fail";
   await closet._test.review(x);
   it = await get(x);
