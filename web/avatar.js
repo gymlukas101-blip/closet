@@ -77,12 +77,12 @@ function markup(k) {
     <g data-p="ears">
       <ellipse cx="66" cy="124" rx="9" ry="14" fill="#9c6340"/><ellipse cx="67.5" cy="124" rx="4.5" ry="8.5" fill="#7f4c2c" opacity=".55"/>
       <ellipse cx="174" cy="124" rx="9" ry="14" fill="#9c6340"/><ellipse cx="172.5" cy="124" rx="4.5" ry="8.5" fill="#7f4c2c" opacity=".55"/>
-      <g data-p="studs"><circle cx="64" cy="136.5" r="2.9" fill="url(#${k}stud)"/><path d="M64,132.2L64.9,135.6L68.3,136.5L64.9,137.4L64,140.8L63.1,137.4L59.7,136.5L63.1,135.6Z" fill="#fff" opacity=".9"/><circle cx="176" cy="136.5" r="2.9" fill="url(#${k}stud)"/><path d="M176,132.2L176.9,135.6L180.3,136.5L176.9,137.4L176,140.8L175.1,137.4L171.7,136.5L175.1,135.6Z" fill="#fff" opacity=".9"/></g>
+      <g data-p="studs"><circle cx="64.5" cy="136" r="3.1" fill="url(#${k}stud)" stroke="#8793a5" stroke-width=".5"/><circle cx="63.6" cy="135" r="1.1" fill="#fff"/><circle cx="175.5" cy="136" r="3.1" fill="url(#${k}stud)" stroke="#8793a5" stroke-width=".5"/><circle cx="174.6" cy="135" r="1.1" fill="#fff"/></g>
     </g>
     <path d="M67,106C67,60 92,44 120,44C148,44 173,60 173,106C173,144 158,180 141,193C130,201 110,201 99,193C82,180 67,144 67,106Z" fill="url(#${k}skin)"/>
     <g clip-path="url(#${k}head)">
       <ellipse cx="120" cy="200" rx="60" ry="30" fill="#6b3d22" opacity=".35" filter="url(#${k}soft)"/>
-      <path d="M76,158Q82,186 103,196Q120,203 137,196Q158,186 164,158" fill="none" stroke="#3a2418" stroke-width="10" opacity=".15" filter="url(#${k}soft2)"/>
+      <path d="M76,158Q82,186 103,196Q120,203 137,196Q158,186 164,158" fill="none" stroke="#3a2418" stroke-width="10" opacity=".17" filter="url(#${k}soft2)"/><ellipse cx="120" cy="190" rx="15" ry="7" fill="#2b1a11" opacity=".2" filter="url(#${k}soft2)"/>
       <ellipse cx="84" cy="146" rx="16" ry="12" fill="url(#${k}cheek)" data-p="cheekL"/><ellipse cx="156" cy="146" rx="16" ry="12" fill="url(#${k}cheek)" data-p="cheekR"/>
       <ellipse cx="104" cy="78" rx="26" ry="14" fill="#fff" opacity=".1" filter="url(#${k}soft)"/>
     </g>
@@ -93,17 +93,19 @@ function markup(k) {
         <path data-p="lidR" d="" fill="#9a6340"/></g><path data-p="lashR" d="" fill="none" stroke="#1a1210" stroke-width="1.7" stroke-linecap="round"/></g>
       <path data-p="browL" d="M82.5,113.5Q83,109 88,108Q100,104.5 111.5,106.5Q114,107 113.8,110.5L113.5,113Q113,115.5 110,115Q98,113 87,116.5Q82.5,118 82.5,113.5Z" fill="#1a1210"/>
       <path data-p="browR" d="M157.5,113.5Q157,109 152,108Q140,104.5 128.5,106.5Q126,107 126.2,110.5L126.5,113Q127,115.5 130,115Q142,113 153,116.5Q157.5,118 157.5,113.5Z" fill="#1a1210"/>
-      <ellipse cx="98" cy="134.5" rx="13" ry="4" fill="#6b3d22" opacity=".36" filter="url(#${k}soft2)"/><ellipse cx="142" cy="135.5" rx="13" ry="4" fill="#6b3d22" opacity=".36" filter="url(#${k}soft2)"/>
+      <ellipse cx="98" cy="135" rx="12" ry="3" fill="#6b3d22" opacity=".22" filter="url(#${k}soft2)"/><ellipse cx="142" cy="135" rx="12" ry="3" fill="#6b3d22" opacity=".22" filter="url(#${k}soft2)"/>
       <path data-p="crease" d="M86,117.5Q98,113 110,117.5M130,117.5Q142,113 154,117.5" fill="none" stroke="#7a4829" stroke-width="1.3" stroke-linecap="round" opacity=".45"/>
       <g data-p="nose">
-        <ellipse cx="120" cy="158.5" rx="14" ry="3.6" fill="#5e3319" opacity=".26" filter="url(#${k}soft2)"/>
-        <path d="M113,128Q111,140 108,146" fill="none" stroke="#7a4829" stroke-width="5" stroke-linecap="round" opacity=".16" filter="url(#${k}soft2)"/>
-        <ellipse cx="108" cy="151" rx="6.4" ry="4.8" fill="#9d6540"/><ellipse cx="132" cy="151" rx="6.4" ry="4.8" fill="#9d6540"/>
-        <ellipse cx="120" cy="148" rx="11.6" ry="8.4" fill="#a66d46"/><path d="M119,128L119,144" stroke="#c98f63" stroke-width="5" stroke-linecap="round" opacity=".3" filter="url(#${k}soft2)"/>
-        <ellipse cx="113" cy="154.2" rx="3.2" ry="1.7" fill="#5e3319" opacity=".55"/><ellipse cx="127" cy="154.2" rx="3.2" ry="1.7" fill="#5e3319" opacity=".55"/>
-        <ellipse cx="118" cy="143.5" rx="4.5" ry="5.5" fill="#fff" opacity=".2" filter="url(#${k}soft2)"/>
+        <ellipse cx="120" cy="159" rx="15" ry="3.8" fill="#5e3319" opacity=".34" filter="url(#${k}soft2)"/>
+        <path d="M112,127Q110,140 106,147M128,127Q130,140 134,147" fill="none" stroke="#6f4126" stroke-width="4" stroke-linecap="round" opacity=".22" filter="url(#${k}soft2)"/>
+        <path d="M119.5,126L119.5,143" stroke="#cf9668" stroke-width="5.5" stroke-linecap="round" opacity=".38" filter="url(#${k}soft2)"/>
+        <ellipse cx="107.5" cy="151.5" rx="6.6" ry="5" fill="#96603c"/><ellipse cx="132.5" cy="151.5" rx="6.6" ry="5" fill="#96603c"/>
+        <ellipse cx="120" cy="148.5" rx="11.4" ry="8.6" fill="#a86f48"/>
+        <path d="M101.5,152Q101,157 107,157.5M138.5,152Q139,157 133,157.5" fill="none" stroke="#6a3c22" stroke-width="1.5" stroke-linecap="round" opacity=".5"/>
+        <ellipse cx="113" cy="155" rx="3.4" ry="1.9" fill="#4f2a15" opacity=".7"/><ellipse cx="127" cy="155" rx="3.4" ry="1.9" fill="#4f2a15" opacity=".7"/>
+        <ellipse cx="118.5" cy="145" rx="4.6" ry="4" fill="#fff" opacity=".26" filter="url(#${k}soft2)"/>
       </g>
-      <path d="M102,163Q120,158.5 138,163" fill="none" stroke="#2b1a11" stroke-width="2.6" stroke-linecap="round" opacity=".13" filter="url(#${k}soft2)" data-p="tache"/>
+      <path d="M102,163Q120,158.5 138,163" fill="none" stroke="#2b1a11" stroke-width="3.4" stroke-linecap="round" opacity=".3" filter="url(#${k}soft2)" data-p="tache"/>
       <g data-p="mouth">
         <path data-p="mouthIn" d="" fill="#4a1c1c"/>
         <g clip-path="url(#${k}mouthc)"><path data-p="teeth" d="" fill="#fbfbf8"/><ellipse data-p="tongue" cx="120" cy="186" rx="9" ry="4.2" fill="#d8686f"/></g>
@@ -114,7 +116,7 @@ function markup(k) {
     </g>
     <g data-p="hairFront">
       <path d="M78,101Q100,94 127,110Q150,96 170,103L170,112Q150,104 127,119Q100,102 78,110Z" fill="#4a2a18" opacity=".24" filter="url(#${k}soft2)" clip-path="url(#${k}head)"/>
-      <path d="M57,96Q48,118 58,139Q61,128 66,121Q68,131 73,113ZM183,96Q192,118 182,139Q179,128 174,121Q172,131 167,113Z" fill="url(#${k}hair)"/>
+      <path d="M57,96Q50,112 57,126Q60,118 64,113Q67,121 73,108ZM183,96Q190,112 183,126Q180,118 176,113Q173,121 167,108Z" fill="url(#${k}hair)"/>
       <path d="${fringe()}" fill="url(#${k}hair)"/>
       <path d="M125,112C128,97 123,80 111,68M151,104C152,90 146,77 137,68M101,104C101,91 96,80 88,72M79,102C78,91 74,82 69,76M173,102C175,90 171,79 165,71M96,46Q112,35 132,39" fill="none" stroke="#4a3c38" stroke-width="6.5" stroke-linecap="round" opacity=".36" filter="url(#${k}soft2)"/>
     </g>
@@ -151,7 +153,7 @@ export function createAvatar({ size = 120, idle = true } = {}) {
     P.hairBack.setAttribute("transform", `translate(${(-lx * 1.8).toFixed(2)},${(-ly * 0.8).toFixed(2)})`);
     P.ears.setAttribute("transform", `translate(${(-lx * 1.2).toFixed(2)},0)`);
     for (const [s, ex, b] of [["L", 98, c.blinkL], ["R", 142, c.blinkR]]) {
-      const shut = Math.min(1, Math.max(b, blink, 0.3 - c.round * 0.16 - Math.max(0, c['brow' + s]) * 0.1) + c.squint * 0.28), y = 114 + shut * 14.5, low = c.squint * 2.6 + (c.smile > 0.6 ? (c.smile - 0.6) * 3 : 0);
+      const shut = Math.min(1, Math.max(b, blink, 0.36 - c.round * 0.16 - Math.max(0, c['brow' + s]) * 0.1) + c.squint * 0.28), y = 114 + shut * 14.5, low = c.squint * 2.6 + (c.smile > 0.6 ? (c.smile - 0.6) * 3 : 0);
       // the upper lid comes down over the eye (and the lower one up a little in a smile)
       P["lid" + s].setAttribute("d", `M${ex - 14},108L${ex + 14},108L${ex + 14},${y.toFixed(2)}Q${ex},${(y + 3.2 * (1 - shut)).toFixed(2)} ${ex - 14},${y.toFixed(2)}Z M${ex - 14},${(133 - low).toFixed(2)}Q${ex},${(130.5 - low).toFixed(2)} ${ex + 14},${(133 - low).toFixed(2)}L${ex + 14},136L${ex - 14},136Z`);
       const ly2 = 115.6 + shut * 8.6, bow = 5.2 * (1 - shut) - shut * 1.8;
@@ -167,12 +169,12 @@ export function createAvatar({ size = 120, idle = true } = {}) {
     const inner = `${top}Q${(mx + w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${mx.toFixed(2)},${(my + up + o * 1.3).toFixed(2)}Q${(mx - w * (0.9 + c.round * 0.3)).toFixed(2)},${(my + up + o * 1.25).toFixed(2)} ${x0},${yc}Z`;
     P.lipLine.setAttribute("d", top);
     P.mouthIn.setAttribute("d", o > 0.6 ? inner : ""); P.mouthClip.setAttribute("d", o > 0.6 ? inner : "M0,0Z");
-    P.teeth.setAttribute("d", `M${x0},${yc}Q${mx.toFixed(2)},${(my + up * 0.9).toFixed(2)} ${x1},${yc}L${x1},${(Number(yc) + 5.5).toFixed(2)}Q${mx.toFixed(2)},${(my + up * 0.9 + 6.5).toFixed(2)} ${x0},${(Number(yc) + 5.5).toFixed(2)}Z`); P.teeth.setAttribute("opacity", c.round > 0.5 ? 0 : 1);
+    P.teeth.setAttribute("d", `M${x0},${yc}Q${mx.toFixed(2)},${(my + up * 0.9).toFixed(2)} ${x1},${yc}L${x1},${(Number(yc) + 5.5).toFixed(2)}Q${mx.toFixed(2)},${(my + up * 0.9 + 6.5).toFixed(2)} ${x0},${(Number(yc) + 5.5).toFixed(2)}Z`); P.teeth.setAttribute("opacity", c.round > 0.3 ? 0 : 1);
     P.tongue.setAttribute("cy", (my + up + o * 1.3 + 1.5).toFixed(2));
     const cy0 = my + up * 0.9 - c.round * o * 0.35, mid = (Number(yc) + cy0) / 2, lt = mid - 5.8 - c.round * 1.5, lw = w * 0.86, op = Math.min(1, o / 4), ly0 = 0.3 * Number(yc) + 0.7 * (my + up + o * 1.25) + 2.8 - op * 1.2;
     P.lipUp.setAttribute("d", `M${x0},${yc}Q${(mx - w * 0.5).toFixed(2)},${(lt - 0.6).toFixed(2)} ${(mx - 3.4).toFixed(2)},${lt.toFixed(2)}Q${mx.toFixed(2)},${(lt + 2).toFixed(2)} ${(mx + 3.4).toFixed(2)},${lt.toFixed(2)}Q${(mx + w * 0.5).toFixed(2)},${(lt - 0.6).toFixed(2)} ${x1},${yc}Q${mx.toFixed(2)},${cy0.toFixed(2)} ${x0},${yc}Z`);
     P.lipLow.setAttribute("d", `M${(mx - lw * 0.7).toFixed(2)},${ly0.toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.3 + 6.4 - op * 2.6 + up * 0.25).toFixed(2)} ${(mx + lw * 0.7).toFixed(2)},${ly0.toFixed(2)}`);
-    P.lipLow.setAttribute("stroke-width", (8 - op * 3).toFixed(2)); P.lipShine.setAttribute("opacity", (0.2 * (1 - op)).toFixed(2)); P.tongue.setAttribute("opacity", c.open > 0.7 ? 1 : 0);
+    P.lipLow.setAttribute("stroke-width", (8 - op * 3).toFixed(2)); P.lipShine.setAttribute("opacity", (0.2 * (1 - op) * Math.max(0, 1 - c.smile * 1.6)).toFixed(2)); P.tongue.setAttribute("opacity", c.open > 0.7 ? 1 : 0);
     P.lipShine.setAttribute("d", `M${(mx - 5).toFixed(2)},${(ly0 + 1.6).toFixed(2)}Q${mx.toFixed(2)},${(my + up + o * 1.3 + 4.6 + up * 0.25).toFixed(2)} ${(mx + 3).toFixed(2)},${(ly0 + 1.6).toFixed(2)}`);
     P.cheekL.setAttribute("opacity", (0.55 + c.smile * 0.45).toFixed(2)); P.cheekR.setAttribute("opacity", (0.55 + c.smile * 0.45).toFixed(2));
     // the hand: comes up from below, then waves from the wrist
