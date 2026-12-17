@@ -17,7 +17,7 @@
 
 export const PLATFORMS = ["depop", "grailed", "vinted"];
 export const PLATFORM = {
-  depop: { name: "Depop", color: "#ff2300", photos: 8, title: 0, desc: 1000, tags: 5, sell: "https://www.depop.com/products/create/" },
+  depop: { name: "Depop", color: "#ff2300", photos: 4, title: 0, desc: 1000, tags: 5, sell: "https://www.depop.com/products/create/" },
   grailed: { name: "Grailed", color: "#111111", photos: 20, title: 60, desc: 5000, tags: 0, sell: "https://www.grailed.com/sell/new" },
   vinted: { name: "Vinted", color: "#007782", photos: 20, title: 100, desc: 2000, tags: 0, sell: "https://www.vinted.com/items/new" },
 };
@@ -89,7 +89,7 @@ export function blankItem({ id, serial, at = new Date().toISOString() }) {
     origin: "", condition: "good", era: "", tags: [], measurements: "", cost: null, price: null, floor: null, estimate: null,
     photos: [], cover: null, edited: [], ai: { state: "idle", at: null, msg: "", notes: "" },
     platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { state: "off", url: "", ref: "", at: null, msg: "" }])),
-    sold: null, log: [{ at, what: "Added" }],
+    sold: null, log: [{ at, what: "Added" }], prices: [], stats: {}, review: null,
   };
 }
 
@@ -128,7 +128,7 @@ export function applyEdit(item, patch, at = new Date().toISOString()) {
       if (JSON.stringify(t) !== JSON.stringify(it.tags)) { it.tags = t; changed.push(k); }
     } else if (k === "price" || k === "cost" || k === "floor") {
       const n = num(v); if (n === undefined) return { ok: false, error: `${{ price: "The price", cost: "What you paid", floor: "The lowest price" }[k]} must be a number, like 45 or 45.50.` };
-      if (n !== it[k]) { it[k] = n; changed.push(k); }
+      if (n !== it[k]) { it[k] = n; changed.push(k); if (k === "price") notePrice(it, n, at); }
     } else if (k === "status") {
       if (!["draft", "ready", "archived"].includes(v) || it.status === "sold") return { ok: false, error: "That status is set by posting or selling." };
       if (v !== it.status) { it.status = v; it.log.push({ at, what: STATUS_LABEL[v] }); }
@@ -167,13 +167,24 @@ export function applyFill(item, fill, at = new Date().toISOString(), by = "AI") 
       })).filter((c) => c.title && c.price),
       at,
     };
-    if (!keep.has("price")) it.price = roundPrice(mid);
+    if (!keep.has("price")) { it.price = roundPrice(mid); notePrice(it, it.price, at); }
   }
   it.ai = { state: "done", at, msg: "", notes: str(fill.notes, 600), by: str(by, 20) };
   if (it.status === "draft" && readyCheck(it).ok) it.status = "ready";
   it.updated = at;
   it.log.push({ at, what: `Filled in by ${str(by, 20) || "AI"}` + (it.estimate ? ` · estimate $${it.estimate.low}–$${it.estimate.high}` : "") });
   return it;
+}
+// every price the item has had (for Insights: price drops and how long each price stood), the last 40
+export function notePrice(it, price, at) {
+  if (!Array.isArray(it.prices)) it.prices = [];
+  const last = it.prices[it.prices.length - 1];
+  if (last && last.price === price) return;
+  // a few edits within ten minutes are one change (typing 4, then 45)
+  if (last && Date.parse(at) - Date.parse(last.at) < 600e3) { it.prices.pop(); at = last.at; }
+  const prev = it.prices[it.prices.length - 1];
+  if (price != null && !(prev && prev.price === price)) it.prices.push({ at, price });
+  if (it.prices.length > 40) it.prices.splice(0, it.prices.length - 40);
 }
 // a list price that reads like a person set it: under $20 whole dollars, else ending in 5 or 0
 export function roundPrice(p) {
@@ -217,7 +228,7 @@ export function listingFor(platform, it, opts = {}) {
   return {
     platform, title, description, price: Number(it.price), brand: it.brand, size: it.size, category: it.category, subcategory: it.subcategory,
     gender: it.gender, color: it.color, condition: CONDITION_MAP[platform][it.condition] || CONDITION_MAP[platform].good,
-    photos: (orderedPhotos(it).slice(0, P.photos)).map((p) => p.id), serial: it.serial,
+    photos: postingPhotos(it, P.photos).map((p) => p.id), serial: it.serial,
   };
 }
 const cutWords = (s, n) => { s = String(s).replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const c = s.slice(0, n + 1); const i = c.lastIndexOf(" "); return (i > n * 0.6 ? c.slice(0, i) : s.slice(0, n)).trim(); };
@@ -226,6 +237,28 @@ export function orderedPhotos(it) {
   const ph = it.photos || [];
   const c = ph.find((p) => p.id === it.cover);
   return c ? [c, ...ph.filter((p) => p !== c)] : ph;
+}
+
+// ------------------------------------------------------------------ what each photo shows
+// item: the piece itself (front, back, details; its background is removed)   flaw: wear, a stain, a hole, close up
+// tag: a brand label, size tag or care tag. Flaw and tag photos stay as taken (a cut-out would lose the detail); the
+// AI is told what each one shows, and buyers get them too, so nothing is a surprise.
+export const PHOTO_ROLES = ["item", "flaw", "tag"];
+export const PHOTO_ROLE_LABEL = { item: "The piece", flaw: "Wear or a flaw", tag: "Tag or label" };
+export const roleOf = (p) => (PHOTO_ROLES.includes(p?.role) ? p.role : "item");
+export const NOTE_MAX = 140;
+export const photoNote = (v) => String(v ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, NOTE_MAX);
+// the photos a marketplace gets when it takes fewer than you have (Depop takes 4): the cover, then always the first
+// tag photo and flaw photos (a buyer who wasn't shown a flaw can ask for a refund; 1 of 4 slots, up to 3 of 20),
+// then the rest in your order
+export function postingPhotos(it, max) {
+  const ph = orderedPhotos(it);
+  if (ph.length <= max) return ph;
+  const keep = new Set(ph.slice(0, 1));
+  const tag = ph.find((p) => roleOf(p) === "tag"); if (tag) keep.add(tag);
+  for (const p of ph.filter((x) => roleOf(x) === "flaw").slice(0, Math.min(3, Math.max(1, Math.floor((max - 1) / 3))))) keep.add(p);
+  for (const p of ph) { if (keep.size >= max) break; keep.add(p); }
+  return ph.filter((p) => keep.has(p)).slice(0, max);
 }
 
 // ------------------------------------------------------------------ selling and sync

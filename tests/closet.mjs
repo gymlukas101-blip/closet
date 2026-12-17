@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 import {
   PLATFORMS, FEES, netOf, serialOf, SERIAL_RE, blankItem, applyEdit, applyFill, readyCheck, listingFor, markSold, statusFromPlatforms, totals,
   matches, parseSaleMail, matchSale, roundPrice, FILL_SCHEMA, orderedPhotos,
-  listingUrlOk, senderVerified, unmarkSold, parseMoney, normalizeListingUrl, PSTATE_LABEL,
+  listingUrlOk, senderVerified, unmarkSold, parseMoney, normalizeListingUrl, PSTATE_LABEL, postingPhotos, roleOf, photoNote, notePrice,
 } from "../web/logic.js";
+import { insights, statsEntry, latestStats, cutPrice, breakEven, applyReview, reviewBrief, median, REVIEW_SCHEMA } from "../web/insights.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "closet-test-"));
@@ -21,6 +22,7 @@ process.env.CLOSET_HOME = path.join(TMP, "home"); // the data, keys, job files a
 const { createCloset, MODES } = await import("../server/closet.js");
 const { createSettings } = await import("../server/settings.js");
 const { prune } = await import("../server/cutout.js");
+const { readCounts } = await import("../server/post.mjs"); // after CLOSET_HOME: it reads the data folder's path when loaded
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
@@ -34,6 +36,9 @@ const FILL = {
   comps: [{ title: "Champion RW hoodie L", price: 64, platform: "eBay", sold: true, url: "https://www.ebay.com/itm/1" }, { title: "bad link", price: 30, platform: "x", sold: false, url: "javascript:alert(1)" }],
   notes: "Measure pit to pit.",
 };
+
+const REVIEW = { summary: "Priced over the going rate.", reasons: [{ title: "Price", detail: "Sold ones went for $40-50.", fix: "Cut to $45.", impact: "high" }, { title: "", detail: "x", fix: "y", impact: "huge" }],
+  title: "Champion Reverse Weave Hoodie Grey 90s L", price: 46.2, priceWhy: "Comps.", photos: ["the size tag"], comps: [{ title: "Champion RW L", price: 44, platform: "Depop", sold: true, url: "https://www.depop.com/products/x/" }, { title: "bad", price: 9, platform: "x", sold: false, url: "http://x" }] };
 
 // ------------------------------------------------------------------ shared rules
 {
@@ -117,13 +122,97 @@ const FILL = {
   ok(Object.keys(MODES).every((p) => PLATFORMS.includes(p)) && MODES.vinted.length === 1 && MODES.vinted[0] === "kit", "Vinted is copy-kit only (its terms ban listing apps)");
 }
 
+
+// ------------------------------------------------------------------ photo types and Insights: the rules
+{
+  const ph = (id, role) => ({ id, role });
+  const it = { cover: "i1", photos: [ph("i1"), ph("i2", "item"), ph("i3"), ph("i4"), ph("i5"), ph("t1", "tag"), ph("f1", "flaw"), ph("f2", "flaw")] };
+  ok(postingPhotos(it, 4).map((p) => p.id).join() === "i1,i2,t1,f1", "4 slots (Depop): the cover, another of the piece, the tag and a flaw");
+  ok(postingPhotos(it, 20).length === 8 && postingPhotos(it, 7).map((p) => p.id).join() === "i1,i2,i3,i4,t1,f1,f2", "more slots: everything, or the tag and both flaws kept");
+  ok(roleOf({}) === "item" && roleOf({ role: "nope" }) === "item" && roleOf({ role: "tag" }) === "tag", "a photo without a type is of the piece");
+  ok(photoNote(" stain\n on cuff ") === "stain on cuff" && photoNote("x".repeat(300)).length === 140, "photo notes: one line, 140 characters");
+  ok(listingFor("depop", Object.assign(applyFill(blankItem({ id: "a", serial: "CL-26-0001", at: AT }), FILL, AT), { photos: it.photos, cover: "i1" })).photos.length === 4, "Depop gets 4 photos");
+
+  const pr = { prices: [] };
+  notePrice(pr, 40, "2026-01-01T00:00:00Z"); notePrice(pr, 45, "2026-01-01T00:05:00Z"); notePrice(pr, 45, "2026-01-02T00:00:00Z"); notePrice(pr, 40, "2026-01-09T00:00:00Z");
+  ok(JSON.stringify(pr.prices) === JSON.stringify([{ at: "2026-01-01T00:00:00Z", price: 45 }, { at: "2026-01-09T00:00:00Z", price: 40 }]), "price history: quick edits are one change, the same price isn't repeated");
+  ok(applyEdit(blankItem({ id: "a", serial: "CL-26-0001", at: AT }), { price: 30 }, AT).item.prices.length === 1, "an edited price is remembered");
+
+  ok(cutPrice(60, 0.1) === 54 && cutPrice(150, 0.1) === 135 && cutPrice(45, 0.1) === 40 && cutPrice(1, 0.1) === null, "a 10% cut rounds down, never short of 10%");
+  ok(median([5, 1, 3]) === 3 && median([1, 2, 3, 4]) === 2.5 && median([]) === null, "median");
+  const be = breakEven({ cost: 40 }, ["grailed"]);
+  ok(netOf("grailed", be) >= 40 && netOf("grailed", be - 1) < 40, "break-even: the lowest price that pays back what you paid on Grailed");
+
+  const NOW = Date.parse("2026-12-17T12:00:00Z"), D = 864e5, iso = (d) => new Date(NOW - d * D).toISOString();
+  const base = (o = {}) => {
+    const x = applyFill(blankItem({ id: "it_q", serial: "CL-26-0002", at: iso(60) }), FILL, iso(60));
+    x.estimate.comps = [{ title: "a", price: 45, sold: true }, { title: "b", price: 55, sold: true }, { title: "c", price: 70, sold: false }];
+    x.photos = [ph("i1"), ph("i2"), ph("i3"), ph("i4"), ph("t1", "tag"), ph("f1", "flaw")]; x.cover = "i1"; x.measurements = "pit 23in";
+    x.price = 50; x.prices = [{ at: iso(o.days ?? 3), price: 50 }];
+    for (const p of o.live || ["depop", "grailed"]) Object.assign(x.platforms[p], { state: "live", liveAt: iso(o.days ?? 3), at: iso(o.days ?? 3), url: "https://x/" });
+    x.listedAt = iso(o.days ?? 3);
+    return Object.assign(x, o.set || {});
+  };
+  let r = insights(base({ days: 3 }), { now: NOW });
+  ok(r.stage === "fresh" && r.days.listed === 3 && r.suggestion.action === "hold", "a new listing: give it time");
+  ok(r.market.soldMedian === 50 && r.market.askMedian === 70 && r.nets.grailed < r.nets.depop && r.nets.vinted === 50, "the market: sold and asking medians, what you'd get on each");
+  r = insights(base({ days: 5, set: { price: 80 } }), { now: NOW });
+  ok(r.suggestion.action === "drop" && r.suggestion.price < 80 && r.suggestion.price >= 50 && r.checks.find((c) => c.id === "price" && !c.ok)?.severity === "high", "over similar sold pieces: cut now, and the price check fails");
+  const liked = base({ days: 10 }); statsEntry(liked, "depop", { views: 90, likes: 6 }, iso(1));
+  r = insights(liked, { now: NOW });
+  ok(r.suggestion.action === "offer" && r.suggestion.price === 45 && r.engagement.likes === 6, "liked but not bought: an offer of 10% to the people who liked it");
+  const looked = base({ days: 10 }); statsEntry(looked, "depop", { views: 200, likes: 2 }, iso(1));
+  r = insights(looked, { now: NOW });
+  ok(r.suggestion.action === "drop" && /look/.test(r.suggestion.title) && r.checks.some((c) => c.id === "liked" && !c.ok), "many views, few likes: photos or price");
+  r = insights(base({ days: 35 }), { now: NOW });
+  ok(r.stage === "slow" && r.suggestion.action === "drop" && r.suggestion.price === 45 && r.checks.some((c) => c.id === "fresh" && !c.ok), "35 days: cut 10% and refresh it");
+  r = insights(base({ days: 35, set: { floor: 48 } }), { now: NOW });
+  ok(r.suggestion.action === "drop" && r.suggestion.price === 48, "a cut stops at your lowest price");
+  r = insights(base({ days: 35, set: { floor: 50 } }), { now: NOW });
+  ok(r.suggestion.action === "floor", "at your lowest price: improve the listing instead");
+  r = insights(base({ days: 70 }), { now: NOW });
+  ok(r.stage === "stale" && r.suggestion.price === 42, "over 60 days: a bigger cut (15%)");
+  const cut = base({ days: 35 }); cut.prices.push({ at: iso(2), price: 50 });
+  ok(insights(cut, { now: NOW }).suggestion.action === "hold", "no second cut within a week");
+  r = insights(base({ days: 35, live: ["depop"], set: { measurements: "", photos: [ph("i1")], category: "outerwear" } }), { now: Date.parse("2026-07-10T12:00:00Z") });
+  const failed = r.checks.filter((c) => !c.ok).map((c) => c.id);
+  ok(["photos", "tag", "flaws", "measurements", "spread", "season"].every((k) => failed.includes(k)) && r.checks[0].severity === "high" && r.score < 60, `what's missing comes first, worst first (${failed})`);
+  ok(insights(base({ days: 35 }), { now: NOW }).score > r.score, "a complete listing scores higher");
+  r = insights(Object.assign(base(), { platforms: blankItem({ id: "z", serial: "CL-26-0003" }).platforms, listedAt: null }), { now: NOW });
+  ok(r.stage === "unlisted" && r.suggestion.action === "list" && r.days.listed === null, "not listed yet");
+  const soldOne = (brand, days, at) => { const x = blankItem({ id: "s" + Math.random(), serial: "CL-26-0004", at: iso(days + 5) }); return Object.assign(x, { brand, category: "tops", status: "sold", listedAt: iso(days + 2), sold: { at: iso(2), price: 40 }, prices: [{ at: iso(days + 2), price: 50 }] }); };
+  r = insights(base({ days: 10 }), { now: NOW, items: [soldOne("Champion", 10), soldOne("champion", 20), soldOne("Nike", 40)] });
+  ok(r.record.brand.n === 2 && r.record.brand.days === 15 && r.record.brand.off === 20 && r.record.all.n === 3, "your record: Champion sold in 15 days on average, 20% under the first price");
+  r = insights(Object.assign(base({ days: 12 }), { status: "sold", sold: { at: iso(2), price: 45, where: "depop" } }), { now: NOW });
+  ok(r.suggestion.action === "sold" && r.days.listed === 10, "a sold piece: days it took");
+
+  const se = blankItem({ id: "a", serial: "CL-26-0001", at: AT });
+  ok(statsEntry(se, "depop", { views: "1,204", likes: 9 }, "2026-12-10T08:00:00Z").ok && statsEntry(se, "depop", { offers: 1 }, "2026-12-10T20:00:00Z").ok, "numbers in");
+  ok(se.stats.depop.length === 1 && se.stats.depop[0].views === 1204 && se.stats.depop[0].offers === 1, "the same day's numbers are one entry");
+  statsEntry(se, "depop", { likes: 11 }, "2026-12-12T08:00:00Z");
+  const lt = latestStats(se, "depop");
+  ok(lt.likes === 11 && lt.views === 1204 && lt.offers === 1, "the newest of each number, carried forward");
+  ok(!statsEntry(se, "etsy", { views: 1 }).ok && !statsEntry(se, "depop", { views: -1 }).ok && !statsEntry(se, "depop", { views: 1.5 }).ok && !statsEntry(se, "depop", {}).ok, "bad numbers are refused");
+
+  const rv = applyReview({}, REVIEW, AT, "Claude").review;
+  ok(rv.reasons.length === 1 && rv.reasons[0].impact === "high" && rv.price === 45 && rv.comps.length === 2 && rv.comps[1].url === "" && rv.state === "done", "the AI's review: empty reasons dropped, bad links blanked, a price that reads like a person set it");
+  ok(REVIEW_SCHEMA.required.every((k) => k in REVIEW), "the stand-in review has every field");
+  const brief = reviewBrief(liked, insights(liked, { now: NOW }));
+  ok(/Price now: \$50/.test(brief) && /Depop 90 views, 6 likes/.test(brief) && /1 of tags, 1 of wear/.test(brief), "the AI is told the price, the numbers and the photos");
+
+  ok(JSON.stringify(readCounts("Nice tee\n214 views · 12 likes")) === '{"views":214,"likes":12}', "the helper reads '214 views' and '12 likes'");
+  ok(readCounts("Favourites: 1.2k").likes === 1200 && readCounts("3 members interested").likes === 3 && readCounts("2 offers").offers === 2, "favourites, 1.2k, 'members interested', offers");
+  ok(Object.keys(readCounts("Size L · $45.00 · 3 days ago")).length === 0, "other numbers aren't counts");
+}
+
 // ------------------------------------------------------------------ the server
 const JPG = Buffer.from("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=", "base64");
 const cutCalls = [], aiCalls = [], spawned = [];
 const fakeCut = { info: () => ({ engine: "local", local: "ready" }), sharpOnly: async () => null,
   cut: async (src, base) => { cutCalls.push(src); fs.writeFileSync(base + "-cut.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])); fs.writeFileSync(base + "-studio.jpg", JPG); return { ok: true }; } };
 let aiMode = "ok";
-const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push({ photos, hint }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { fill: FILL, usage: { input: 1, output: 1, searches: 1 } }; } };
+const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push({ photos, hint }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { fill: FILL, usage: { input: 1, output: 1, searches: 1 } }; },
+  review: async (photos, brief) => { aiCalls.push({ review: true, photos, brief }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { review: REVIEW, usage: {}, provider: "claude" }; } };
 let mailOnSale = null, mailChecks = 0;
 const fakeMail = (o) => { mailOnSale = o.onSale; return { start() {}, stop() {}, check: async () => { mailChecks++; o.onStatus({ state: "on", msg: "" }); return { ok: true, found: 0 }; } }; };
 let windows = true;
@@ -137,6 +226,7 @@ const fakeSpawn = (cmd, args) => {
     if (args[1] === "--signin") { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); return; }
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     jobsSeen.push(job);
+    if (job.mode === "stats") { child.stdout.emit("data", JSON.stringify({ state: "stats", views: 120, likes: 7 }) + "\n" + JSON.stringify({ state: "closed", msg: "" }) + "\n"); child.emit("close", 0); return; }
     if (noBrowser.has(job.platform)) { noBrowser.delete(job.platform); child.stdout.emit("data", JSON.stringify({ state: "error", code: "no-browser", msg: "x" }) + "\n"); child.emit("close", 1); return; }
     child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
     child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
@@ -460,7 +550,66 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   ok(/,\d{4}-\d{2}-\d{2} \d{2}:\d{2},/.test(sheetCsv) && !/T\d{2}:\d{2}:\d{2}\.\d{3}Z/.test(sheetCsv), "dates in this computer's time, not ISO timestamps");
   ok(sheetCsv.includes(`${BASE}/api/closet/photo/ph_`) && rows[0].includes("Photo"), "photo links open from this computer");
 }
+// ------------------------------------------------------------------ photo types, numbers and the AI's review: the server
+{
+  const up = async (id, role) => (await call("POST", `/api/closet/items/${id}/photos${role ? "?role=" + role : ""}`, JPG, "image/jpeg")).j.photo;
+  const get = async (id) => (await state()).items.find((i) => i.id === id);
+  const x = (await call("POST", "/api/closet/items", {})).j.item.id;
+  const n0 = cutCalls.length;
+  const tagP = await up(x, "tag");
+  let it = await get(x);
+  ok(it.photos[0].role === "tag" && it.photos[0].cut === null && cutCalls.length === n0 && it.cover === tagP, "a tag photo keeps its background (and is the cover for now)");
+  const front = await up(x), back = await up(x), flaw = await up(x, "flaw");
+  await until(async () => (await get(x)).photos.filter((p) => p.cut === true).length === 2);
+  it = await get(x);
+  ok(it.cover === front && cutCalls.length === n0 + 2 && it.photos.find((p) => p.id === flaw).cut === null, "the first photo of the piece takes over as cover; only the piece is cut out");
+  ok((await call("POST", `/api/closet/items/${x}/photos?role=shoe`, JPG, "image/jpeg")).status === 400, "an unknown photo type is refused");
+  ok((await call("PATCH", `/api/closet/items/${x}/photos/${flaw}`, { note: "Small stain\non the left cuff" })).status === 200 && (await get(x)).photos.find((p) => p.id === flaw).note === "Small stain on the left cuff", "a note on a photo");
+  ok((await call("PATCH", `/api/closet/items/${x}/photos/${flaw}`, { role: "hat" })).status === 400 && (await call("PATCH", `/api/closet/items/${x}/photos/ph_000000000000`, { role: "tag" })).status === 404, "bad type or photo: refused");
+  await call("PATCH", `/api/closet/items/${x}/photos/${front}`, { role: "flaw" });
+  it = await get(x);
+  ok(it.cover === back && it.photos.find((p) => p.id === front).cut === null, "the cover turned into a flaw photo: the next photo of the piece is the cover");
+  const n1 = cutCalls.length;
+  await call("PATCH", `/api/closet/items/${x}/photos/${front}`, { role: "item" });
+  ok((await get(x)).photos.find((p) => p.id === front).cut === true && cutCalls.length === n1, "back to the piece: its earlier cut-out comes back, no new cut");
+  aiCalls.length = 0;
+  await closet._test.fill(x);
+  const sent = aiCalls[0].photos;
+  ok(sent[0].role === "item" && sent.some((p) => p.role === "tag") && sent.find((p) => p.role === "flaw")?.note === "Small stain on the left cuff" && sent.every((p) => p.path.endsWith(".jpg")), "the AI gets every photo as taken, the cover first, with what each shows and your note");
+  it = await get(x);
+  ok(it.prices.length === 1 && it.prices[0].price === 50, "the AI's price starts the price history");
+
+  ok((await call("POST", `/api/closet/items/${x}/stats`, { platform: "depop", views: "1,204", likes: 9, by: "helper" })).status === 200, "numbers you read on Depop");
+  ok((await call("POST", `/api/closet/items/${x}/stats`, { platform: "etsy", views: 1 })).status === 400 && (await call("POST", `/api/closet/items/${x}/stats`, { platform: "depop", views: "lots" })).status === 400, "bad numbers: refused");
+  it = await get(x);
+  ok(it.stats.depop[0].views === 1204 && it.stats.depop[0].by === "you", "saved, and marked as yours (not the helper's)");
+  ok((await call("POST", `/api/closet/items/${x}/stats/check`, {})).status === 409, "the helper can't read a listing that isn't live");
+  await call("POST", `/api/closet/items/${x}/platform/grailed`, { state: "live", url: "https://www.grailed.com/listings/123" });
+  it = await get(x);
+  ok(it.platforms.grailed.liveAt && it.listedAt === it.platforms.grailed.liveAt, "going live records the day (for days on the market)");
+  ok((await call("POST", `/api/closet/items/${x}/stats/check`, {})).status === 200, "the helper reads the live listings");
+  ok(await until(async () => (await get(x)).statsCheck?.state === "done"), "it finishes");
+  it = await get(x);
+  ok(jobsSeen.at(-1).mode === "stats" && jobsSeen.at(-1).headless === true && jobsSeen.at(-1).url === "https://www.grailed.com/listings/123", "a headless stats job for the listing's link");
+  ok(it.stats.grailed.at(-1).views === 120 && it.stats.grailed.at(-1).by === "helper" && it.platforms.grailed.state === "live", "its numbers are saved; the listing stays live");
+  await call("POST", `/api/closet/items/${x}/platform/grailed`, { state: "removed" });
+  ok(!(await get(x)).platforms.grailed.liveAt && (await get(x)).listedAt, "taken down: that run ends, the first-listed day stays");
+
+  ok((await call("POST", `/api/closet/items/${x}/review`, {})).status === 202, "Ask AI starts");
+  ok(await until(async () => (await get(x)).review?.state === "done"), "the review comes back");
+  it = await get(x);
+  ok(it.review.summary && it.review.price === 45 && it.review.reasons.length === 1 && /Looked over/.test(it.log.at(-1).what), "saved with its price and reasons, and in the history");
+  const asked = aiCalls.find((a) => a.review);
+  ok(asked && asked.photos.length === 4 && /Price now: \$50/.test(asked.brief) && /1204 views/.test(asked.brief), "the AI got the photos, the price and your numbers");
+  aiMode = "fail";
+  await closet._test.review(x);
+  it = await get(x);
+  ok(it.review.state === "error" && it.review.msg && it.review.summary, "a failed review says why and keeps the last one");
+  aiMode = "ok";
+}
+
 closet.stop(); srv.close();
+
 
 // ------------------------------------------------------------------ keys
 {
@@ -562,6 +711,7 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     <script>document.getElementById('ph').onchange = (e) => { window.files = e.target.files.length; };</script>`;
   const site = http.createServer((req, res) => {
     if (req.url.startsWith("/sell/new")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(FORM()); }
+    if (req.url.startsWith("/stats-page")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title><nav>3 likes on another item</nav><main><h1>Champion hoodie</h1><p>$50</p><p>214 views</p><p>12 favourites</p></main>"); }
     if (req.url.startsWith("/listings/")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title>listed"); }
     res.writeHead(404); res.end();
   });
@@ -569,9 +719,9 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   const base = `http://127.0.0.1:${site.address().port}`;
   const photo = path.join(TMP, "p.jpg"); fs.writeFileSync(photo, JPG);
   const it = applyFill(blankItem({ id: "it_x", serial: "CL-26-0009", at: AT }), FILL, AT); it.photos = [{ id: "ph_x" }];
-  const runHelper = (mode) => new Promise((done) => {
+  const runHelper = (mode, extra = {}) => new Promise((done) => {
     const jf = path.join(TMP, `job-${mode}.json`);
-    fs.writeFileSync(jf, JSON.stringify({ platform: "grailed", mode, listing: listingFor("grailed", it), photos: [photo], headless: true, base, listingRe: "/listings/\\d+$", profile: path.join(TMP, "profile-" + mode) }));
+    fs.writeFileSync(jf, JSON.stringify({ platform: "grailed", mode, listing: listingFor("grailed", it), photos: [photo], headless: true, base, listingRe: "/listings/\\d+$", profile: path.join(TMP, "profile-" + mode), ...extra }));
     const env = { ...process.env };
     if (!env.CLOSET_BROWSER && fs.existsSync("/opt/pw-browsers/chromium")) env.CLOSET_BROWSER = "/opt/pw-browsers/chromium"; // a cloud container's browser
     env.CLOSET_NO_SANDBOX = "1"; // only a local stand-in page is opened; root containers and CI runners can't start the sandbox
@@ -588,6 +738,8 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   full = false; // a form where the category can't be found
   const partial = await runHelper("auto");
   ok(partial.some((m) => m.state === "review" && m.missed?.includes("category")) && partial.at(-1)?.state !== "live", "auto: a field it can't find stops it, and you finish the post");
+  const st_ = await runHelper("stats", { url: base + "/stats-page" });
+  ok(JSON.stringify(st_.find((m) => m.state === "stats")) === '{"state":"stats","views":214,"likes":12}' && st_.at(-1)?.state === "closed", `stats: reads the listing's own numbers, not the page's other ones (${JSON.stringify(st_)})`);
   site.close();
 }
 

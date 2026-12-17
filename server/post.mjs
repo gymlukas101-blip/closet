@@ -11,7 +11,11 @@
 //           Post. When the page turns into a listing, the link is sent back. (The default.)
 //   auto:   the same, then presses Post itself, but only when every field was found; otherwise it falls back to assist.
 //   open:   opens a page (your listing) and waits for you to close the window.
-// Prints one JSON line per step: { state: posting|review|live|needs|error|closed, msg, url?, filled?, missed? }.
+//   stats:  opens your listing without a window (headless), reads the views, likes and offers the page shows, closes.
+//           The marketplaces show few numbers: Depop shows likes (views only on boosted listings), Vinted shows
+//           favourites ("interested"), Grailed hides most. Not checked against the live sites (docs/RESEARCH.md).
+// Prints one JSON line per step: { state: posting|review|live|needs|error|closed|stats, msg, url?, filled?, missed?,
+// views?, likes?, offers? }.
 // Never types a password, never solves a check, never messages anyone. A sign-in page or a security check → "needs".
 import { browserDir } from "./paths.js";
 import fs from "node:fs";
@@ -66,6 +70,20 @@ async function fillField(page, el, value) {
   if (await sug.isVisible().catch(() => false)) await sug.click().catch(() => {});
   return true;
 }
+// the counts a listing page's text shows: "124 views", "Views 124", "9 likes", "1.2k favourites", "3 members interested"
+export function readCounts(text) {
+  const t = String(text || "").replace(/\u00a0/g, " ");
+  const N = "(\\d[\\d,]*(?:\\.\\d+)?\\s*[kK]?)";
+  const words = { views: "views?", likes: "likes?|favou?rites?|hearts?|(?:members|people) interested", offers: "offers?" };
+  const val = (s) => { const k = /k$/i.test(s.trim()); const n = Number(s.replace(/[,\s]|k$/gi, "")); return Number.isFinite(n) ? Math.round(k ? n * 1000 : n) : null; };
+  const out = {};
+  for (const [key, w] of Object.entries(words)) {
+    const m = new RegExp(`(?:^|[^\\w.])${N}\\s*(?:${w})\\b`, "i").exec(t) || new RegExp(`\\b(?:${w})\\s*[:·]?\\s*${N}(?![\\w.])`, "i").exec(t);
+    const v = m && val(m[1]);
+    if (Number.isInteger(v) && v >= 0 && v < 1e7) out[key] = v;
+  }
+  return out;
+}
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 async function launch(platform, o = {}) {
@@ -98,6 +116,14 @@ export async function runJob(job) {
     await ctx.close().catch(() => {});
   };
   try {
+    if (job.mode === "stats") {
+      await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 });
+      await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+      const text = await page.evaluate(() => document.querySelector("main")?.innerText || document.body?.innerText || "").catch(() => "");
+      say({ state: "stats", ...readCounts(text) });
+      await ctx.close().catch(() => {});
+      return say({ state: "closed", msg: "" });
+    }
     if (job.mode === "open") {
       await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
       say({ state: "review", msg: "Opened. Close the window when you're done." });

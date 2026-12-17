@@ -14,9 +14,15 @@
 //   POST   /api/closet/items                    a new item with its serial number
 //   PATCH  /api/closet/items/<id>               your edits (web/logic.js applyEdit)
 //   DELETE /api/closet/items/<id>
-//   POST   /api/closet/items/<id>/photos        one photo (body: the JPEG/PNG/WebP bytes); the cut-out follows
+//   POST   /api/closet/items/<id>/photos[?role=item|flaw|tag]   one photo (body: the JPEG/PNG/WebP bytes); for the
+//                                               piece itself (item, the default) the cut-out follows; flaw and tag
+//                                               photos stay as taken
+//   PATCH  /api/closet/items/<id>/photos/<pid> {role?, note?}   what a photo shows, and a note for the AI and buyers
 //   DELETE /api/closet/items/<id>/photos/<pid>
 //   POST   /api/closet/items/<id>/photos/<pid>/cut   remove the background again
+//   POST   /api/closet/items/<id>/stats {platform, views?, likes?, offers?}   numbers you read on a marketplace
+//   POST   /api/closet/items/<id>/stats/check   the helper reads them from your live listings (on this computer)
+//   POST   /api/closet/items/<id>/review        the AI looks at why it hasn't sold and what to change (~30-90 s)
 //   POST   /api/closet/items/<id>/fill          the AI (ChatGPT, OpenAI or Claude) fills in the listing and researches the price (takes ~30-90 s)
 //   POST   /api/closet/items/<id>/publish {platforms?}   post (see "Posting" below)
 //   POST   /api/closet/items/<id>/sold {where, price?}   you sold it (also found by itself from sale e-mails)
@@ -48,7 +54,8 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, unmarkSold, statusFromPlatforms, listingUrlOk,
-  normalizeListingUrl, totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
+  normalizeListingUrl, totals, serialOf, matchSale, netOf, roleOf, PHOTO_ROLES, photoNote, postingPhotos, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
+import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
 import { createClosetAI, aiError, MODEL } from "./ai.js";
@@ -70,13 +77,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   let st = load();
   const cut = cutout || createCutout({ readCfg, log });
   // CLOSET_AI_STUB (tests and screenshots only): a JSON file with a ready-made fill, returned after 4 s instead of asking the AI
-  const brain = ai || (process.env.CLOSET_AI_STUB ? { ready: () => true, fill: async () => { await new Promise((r) => setTimeout(r, 4000)); return { fill: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB, "utf8")), usage: { input: 0, output: 0, searches: 0 }, model: "stub" }; } }
+  const brain = ai || (process.env.CLOSET_AI_STUB ? { ready: () => true, fill: async () => { await new Promise((r) => setTimeout(r, 4000)); return { fill: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB, "utf8")), usage: { input: 0, output: 0, searches: 0 }, model: "stub" }; },
+      review: async () => { await new Promise((r) => setTimeout(r, 3000)); return { review: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB.replace(/\.json$/, ".review.json"), "utf8")), usage: {}, model: "stub" }; } }
     : createClosetAI({ readCfg, chatgpt }));
   const sse = new Set();
   let saveT = null, pushT = null, mailStatus = { state: "off", msg: "" };
   const queue = []; let running = null; // posting jobs: { itemId, platform, mode }; running: the one being filled in now
   const busy = new Set(); // marketplaces whose browser profile is open (a window still up, or a sign-in): one window per profile
-  const filling = new Set();
+  const filling = new Set(), reviewing = new Set();
   const signins = {}; // marketplace → { state: working|signed-in|needs|error, msg, at }: the last sign-in window
   const browser = createBrowserSetup({ root: ROOT, spawnImpl, log, onChange: () => changed() });
 
@@ -93,6 +101,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     // the same for a fill or a background removal that was under way: never "working" forever
     for (const it of s.items) {
       if (it.ai?.state === "working") it.ai = { ...it.ai, state: "error", msg: "Stopped when the Closet restarted. Press Fill in again." };
+      if (it.review?.state === "working") it.review = { ...it.review, state: "error", msg: "Stopped when the Closet restarted. Press Ask AI again." };
+      if (it.statsCheck?.state === "working") it.statsCheck = { state: "error", msg: "Stopped when the Closet restarted.", at: it.statsCheck.at };
       for (const ph of it.photos || []) if (ph.cut === "working") { ph.cut = false; ph.cutMsg = "Stopped when the Closet restarted. Press Remove background again."; }
     }
     return s;
@@ -122,10 +132,22 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     };
   }
   const find = (iid) => st.items.find((x) => x.id === iid);
-  function put(it) { const i = st.items.findIndex((x) => x.id === it.id); if (i >= 0) st.items[i] = it; changed(); return it; }
+  function put(it) { stamp(it); const i = st.items.findIndex((x) => x.id === it.id); if (i >= 0) st.items[i] = it; changed(); return it; }
+  // when each listing went live (liveAt, cleared when it comes down, so a relist counts afresh) and when the item was
+  // first listed anywhere (listedAt, kept): Insights counts days on the market from these
+  function stamp(it) {
+    for (const p of PLATFORMS) {
+      const s = it.platforms[p]; if (!s) continue;
+      if (s.state === "live" && !s.liveAt) s.liveAt = s.at || now().toISOString();
+      else if (["off", "removed"].includes(s.state) && s.liveAt) s.liveAt = null;
+    }
+    const first = PLATFORMS.map((p) => it.platforms[p]?.liveAt).filter(Boolean).sort()[0];
+    if (first && (!it.listedAt || first < it.listedAt)) it.listedAt = first;
+  }
   function logTo(it, what) { it.log.push({ at: now().toISOString(), what }); if (it.log.length > 60) it.log.splice(0, it.log.length - 60); }
   const photoPath = (pid, kind = "") => path.join(PHOTOS, pid + kind);
-  const postPhoto = (p) => (fs.existsSync(photoPath(p.id, "-studio.jpg")) ? photoPath(p.id, "-studio.jpg") : photoPath(p.id, ".jpg"));
+  // what a marketplace gets: the piece on soft white when there is one; flaw and tag photos as taken
+  const postPhoto = (p) => (roleOf(p) === "item" && fs.existsSync(photoPath(p.id, "-studio.jpg")) ? photoPath(p.id, "-studio.jpg") : photoPath(p.id, ".jpg"));
 
   // ---------------------------------------------------------------- photos
   function sniff(buf) {
@@ -134,7 +156,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP") return "webp";
     return null;
   }
-  async function addPhoto(iid, buf) {
+  async function addPhoto(iid, buf, role = "item") {
+    if (!PHOTO_ROLES.includes(role)) throw Object.assign(new Error("A photo shows the piece (item), a flaw or a tag."), { status: 400 });
     const kind = sniff(buf);
     if (!kind) throw Object.assign(new Error("That isn't a JPEG, PNG or WebP photo."), { status: 415 });
     let jpg = buf;
@@ -145,17 +168,41 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (it.photos.length >= MAX_PHOTOS) throw Object.assign(new Error(`Up to ${MAX_PHOTOS} photos an item.`), { status: 409 });
     const pid = id("ph_");
     fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
-    it.photos.push({ id: pid, cut: "working", kind: jpg === buf ? kind : "jpg" });
-    if (!it.cover) it.cover = pid;
+    // cut: true (done), false (failed: msg says why), "working", or null (a flaw or tag photo: kept as taken)
+    it.photos.push({ id: pid, cut: role === "item" ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "" });
+    // the cover is the piece: a tag or flaw photo is the cover only until the first photo of the piece arrives
+    const cover = it.photos.find((p) => p.id === it.cover);
+    if (!cover || (roleOf(cover) !== "item" && role === "item")) it.cover = pid;
     it.updated = now().toISOString();
     put(it);
-    cutLater(it.id, pid);
+    if (role === "item") cutLater(it.id, pid);
     return pid;
+  }
+  // what a photo shows, and its note. Becoming the piece: its background comes off (again, if it was cut before).
+  function setPhoto(it, pid, body) {
+    const p = it.photos.find((x) => x.id === pid);
+    if (!p) throw Object.assign(new Error("No such photo."), { status: 404 });
+    if ("note" in body) p.note = photoNote(body.note);
+    if ("role" in body) {
+      if (!PHOTO_ROLES.includes(body.role)) throw Object.assign(new Error("A photo shows the piece (item), a flaw or a tag."), { status: 400 });
+      const was = roleOf(p); p.role = body.role;
+      if (was === "item" && body.role !== "item") { p.cutKept = p.cut === true; if (p.cut !== "working") p.cut = null; }
+      else if (was !== "item" && body.role === "item") {
+        if (p.cutKept && fs.existsSync(photoPath(pid, "-cut.png"))) p.cut = true;
+        else if (p.cut !== "working") { p.cut = "working"; cutLater(it.id, pid); }
+      }
+      const cover = it.photos.find((x) => x.id === it.cover);
+      if (cover === p && body.role !== "item") { const first = it.photos.find((x) => roleOf(x) === "item"); if (first) it.cover = first.id; }
+      else if (cover && roleOf(cover) !== "item" && body.role === "item") it.cover = pid;
+    }
+    it.updated = now().toISOString();
+    return put(it);
   }
   async function cutLater(iid, pid) {
     const r = await cut.cut(photoPath(pid, ".jpg"), photoPath(pid)).catch((e) => ({ ok: false, msg: e.message }));
     const it = find(iid); if (!it) return;
     const p = it.photos.find((x) => x.id === pid); if (!p) return;
+    if (roleOf(p) !== "item") { p.cutKept = !!r.ok; p.cut = null; p.v = Date.now(); put(it); return; } // it became a flaw or tag photo meanwhile
     p.cut = r.ok ? true : false; p.cutMsg = r.ok ? "" : r.msg; p.v = Date.now();
     p.studio = fs.existsSync(photoPath(pid, "-studio.jpg")); // the copy kit and posts use it only when it exists
     put(it);
@@ -181,7 +228,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     it0.ai = { ...it0.ai, state: "working", msg: "", at: now().toISOString() }; put(it0);
     try {
       // the original photos: labels and tags read best before the cut-out
-      const photos = it0.photos.map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg" }));
+      const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
       const hint = {}; for (const k of it0.edited) hint[k] = it0[k];
       const r = await brain.fill(photos, hint);
       const it = find(iid); if (!it) return;
@@ -191,6 +238,58 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const it = find(iid); if (!it) return;
       it.ai = { ...it.ai, state: "error", msg: aiError(e), at: now().toISOString() }; put(it);
     } finally { filling.delete(iid); }
+  }
+
+  // the AI's deeper look (Insights › Ask AI): why it hasn't sold and what to change
+  async function review(iid) {
+    const it0 = find(iid);
+    if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
+    if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
+    if (!brain.ready() || !brain.review) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it can look at this listing."), { status: 409 });
+    if (reviewing.has(iid)) return;
+    reviewing.add(iid);
+    it0.review = { ...(it0.review || {}), state: "working", msg: "", started: now().toISOString() }; put(it0);
+    try {
+      const ins = insights(it0, { now: now().getTime(), items: st.items });
+      const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
+      const r = await brain.review(photos, reviewBrief(it0, ins));
+      const it = find(iid); if (!it) return;
+      applyReview(it, r.review, now().toISOString(), AI_NAME[r.provider] || "AI");
+      logTo(it, `Looked over by ${AI_NAME[r.provider] || "AI"}` + (it.review.price ? ` · suggests $${it.review.price}` : ""));
+      put(it);
+      log(`reviewed ${it.serial} (${r.usage?.input || 0} in, ${r.usage?.output || 0} out, ${r.usage?.searches || 0} searches)`);
+    } catch (e) {
+      const it = find(iid); if (!it) return;
+      it.review = { ...(it.review || {}), state: "error", msg: aiError(e) }; put(it);
+    } finally { reviewing.delete(iid); }
+  }
+
+  // the helper reads views, likes and offers from your live listings (headless, with your signed-in profile)
+  function checkStats(it) {
+    const live = PLATFORMS.filter((p) => it.platforms[p].state === "live" && it.platforms[p].url);
+    if (!live.length) throw Object.assign(new Error("It isn't live anywhere with a saved link yet."), { status: 409 });
+    if (cloud) throw Object.assign(new Error("Reading the numbers needs the Closet running on your computer. Type them in instead."), { status: 409 });
+    it.statsCheck = { state: "working", msg: `Reading ${live.map((p) => PLATFORM[p].name).join(" and ")}…`, at: now().toISOString(), left: live.length, found: 0 };
+    put(it);
+    for (const p of live) queue.push({ itemId: it.id, platform: p, mode: "stats", url: it.platforms[p].url });
+    next();
+    return live;
+  }
+  function onStats(job, m) {
+    const it = find(job.itemId); if (!it) return;
+    const c = it.statsCheck || { state: "working", left: 1, found: 0 };
+    if (m.state === "stats") {
+      const nums = Object.fromEntries(["views", "likes", "offers"].filter((k) => Number.isInteger(m[k])).map((k) => [k, m[k]]));
+      if (Object.keys(nums).length && statsEntry(it, job.platform, { ...nums, by: "helper" }, now().toISOString()).ok) c.found++;
+      return put(it);
+    }
+    if (!["closed", "error", "needs"].includes(m.state) || c.done?.includes(job.platform)) return;
+    c.done = [...(c.done || []), job.platform];
+    c.left = Math.max(0, (c.left || 1) - 1);
+    if (m.state !== "closed") c.problem = m.code === "no-browser" ? "The posting browser isn't set up yet (Settings)." : m.msg || "";
+    if (!c.left) Object.assign(c, { state: c.found ? "done" : "error", at: now().toISOString(),
+      msg: c.found ? `Read the numbers from ${c.found} marketplace${c.found === 1 ? "" : "s"}.` : `Couldn't find the numbers on the page${c.problem ? ": " + c.problem : ""}. Type them in instead.` });
+    it.statsCheck = c; put(it);
   }
 
   // ---------------------------------------------------------------- posting
@@ -224,14 +323,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (i < 0) return;
     const job = queue.splice(i, 1)[0];
     const it = find(job.itemId);
-    if (!it || (job.mode !== "open" && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
+    if (!it || (!["open", "stats"].includes(job.mode) && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
     running = job; busy.add(job.platform);
     const listing = listingFor(job.platform, it, { ref: st.settings.showRef !== false });
-    const photos = orderedPhotos(it).slice(0, PLATFORM[job.platform].photos).map(postPhoto);
+    const photos = postingPhotos(it, PLATFORM[job.platform].photos).map(postPhoto);
     fs.mkdirSync(JOBS, { recursive: true });
     const jf = path.join(JOBS, `${it.id}-${job.platform}.json`);
-    fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url }));
-    set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
+    fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url, ...(job.mode === "stats" ? { headless: true } : {}) }));
+    if (job.mode !== "stats") set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
     const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let buf = "", last = null, released = false;
     // the next post starts once this one has its answer, even if its window is still open (a security check to
@@ -246,7 +345,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
-        last = m; onStep(job, m);
+        last = m; if (job.mode === "stats") onStats(job, m); else onStep(job, m);
         if (FINAL.includes(m.state)) release();
       }
     });
@@ -255,7 +354,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (job.mode === "open") release(); // a window for you (to take a listing down): only its marketplace waits for it
     child.on("close", () => {
       fs.rmSync(jf, { force: true });
-      if (job.mode !== "open" && (!last || !FINAL.includes(last.state))) onStep(job, { state: "error", msg: "The helper stopped." });
+      if (job.mode === "stats") onStats(job, { state: last && FINAL.includes(last.state) ? "closed" : "error", msg: "The helper stopped." });
+      else if (job.mode !== "open" && (!last || !FINAL.includes(last.state))) onStep(job, { state: "error", msg: "The helper stopped." });
       busy.delete(job.platform);
       if (released) setTimeout(next, 500); else release();
     });
@@ -461,13 +561,27 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         return send(200, { ok: true });
       }
       if (c === "photos" && !d && req.method === "POST") {
-        const pid = await addPhoto(it.id, raw);
+        const role = new URL(req.url, "http://x").searchParams.get("role") || "item";
+        const pid = await addPhoto(it.id, raw, role);
         return send(200, { ok: true, photo: pid });
       }
+      if (c === "photos" && d && !e2 && req.method === "PATCH") return send(200, { ok: true, item: setPhoto(it, d, body) });
       if (c === "photos" && d && !e2 && req.method === "DELETE") return send(dropPhoto(it, d) ? 200 : 404, { ok: true });
       if (c === "photos" && d && e2 === "cut" && req.method === "POST") {
         const p = it.photos.find((x) => x.id === d); if (!p) return send(404, { ok: false, error: "No such photo." });
         p.cut = "working"; put(it); cutLater(it.id, d); return send(200, { ok: true });
+      }
+      if (c === "stats" && !d && req.method === "POST") {
+        const r = statsEntry(it, body.platform, { ...body, by: "you" }, now().toISOString());
+        if (!r.ok) return send(400, r);
+        return send(200, { ok: true, item: put(it) });
+      }
+      if (c === "stats" && d === "check" && req.method === "POST") return send(200, { ok: true, platforms: checkStats(it) });
+      if (c === "review" && req.method === "POST") {
+        if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
+        if (!brain.ready() || !brain.review) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it can look at this listing." });
+        review(it.id).catch(() => {});
+        return send(202, { ok: true });
       }
       if (c === "fill" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
@@ -515,6 +629,6 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     start() { mail.start(); },
     checkMail() { return mail.check().catch(() => {}); },
     stop() { mail.stop(); flush(); for (const r of sse) try { r.end(); } catch {} },
-    _test: { st: () => st, fill, onSale, publish, onStep, netOf },
+    _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf },
   };
 }

@@ -18,10 +18,13 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { respond, pickModel, fetchModels, OpenAIError } from "./openai.js";
 import { FILL_SCHEMA, CATEGORIES } from "../web/logic.js";
+import { REVIEW_SCHEMA } from "../web/insights.js";
 
 export const MODEL = "claude-opus-5-5";
 const SYSTEM = `You are an expert clothing reseller who lists items on Depop, Grailed and Vinted in the United States.
-From the photos, identify the item and write its listing. Read every label you can see: brand label, size tag, care tag
+From the photos, identify the item and write its listing. Each photo is labelled: the piece itself, a close-up of a
+tag or label, or a close-up of wear or a flaw. Name every flaw shown in the description, plainly, and let the flaws
+set the condition. Read every label you can see: brand label, size tag, care tag
 (material, "Made in ..."), and any style or RN number. Never invent a brand, size or country of origin you can't read: leave
 it empty and say in notes which close-up would settle it.
 
@@ -32,6 +35,37 @@ realistic range, in US dollars.
 
 Finish with the complete listing. Write like a friendly, honest seller:
 plain words, no emojis, no hype, no all caps. Categories: ${CATEGORIES.join(", ")}.`;
+
+// the deeper look at a listing that hasn't sold (Insights › Ask AI)
+const REVIEW_SYSTEM = `You are an expert clothing reseller coaching a friend whose listing on Depop, Grailed or Vinted (United
+States) hasn't sold. You get the photos (each labelled), the listing, its price history, how long it has been up, the
+views, likes and offers the owner recorded, and the automatic checks that failed.
+
+First research the market with web search: comparable SOLD listings first (eBay, Grailed, Depop, Vinted, Poshmark),
+then current asking prices. Keep it to the searches you need (usually 3-5).
+
+Then say plainly why it most likely hasn't sold and what to change, most important first. Ground every reason in
+evidence: the photos (cover photo, lighting, missing angles, missing tag or flaw close-ups), the title's search words,
+the description, measurements, the price against the comparables, the time of year, and the numbers (many views but
+few likes points to the cover photo or price; many likes but no sale points to price; few views points to search
+words, tags or how fresh the listing is). Be specific and kind, no hype, no emojis. Suggest the price you'd list it at
+today to sell within about two weeks, never below the owner's lowest price.`;
+
+// the photos for a request, each followed by what it shows (and the owner's note): one list of parts
+const ROLE_WORDS = {
+  item: "the piece itself.",
+  flaw: "a close-up of wear or a flaw. Describe it honestly in the listing and let it set the condition.",
+  tag: "a close-up of a tag or label. Read every word on it: brand, size, material, 'Made in', RN or style number.",
+};
+function photoParts(photos, image, text) {
+  const out = [];
+  photos.slice(0, 12).forEach((ph, i) => {
+    out.push(image(ph));
+    const note = String(ph.note || "").trim();
+    out.push(text(`Photo ${i + 1}: ${ROLE_WORDS[ph.role] || ROLE_WORDS.item}${note ? ` The owner's note on it: "${note.slice(0, 140)}"` : ""}`));
+  });
+  return out;
+}
 
 export function createClosetAI({ readCfg = () => ({}), chatgpt = null, clientFactory = (opts) => new Anthropic(opts), fetchImpl = (...a) => globalThis.fetch(...a),
   api = process.env.CLOSET_OPENAI_API || "https://api.openai.com/v1" } = {}) {
@@ -64,17 +98,20 @@ export function createClosetAI({ readCfg = () => ({}), chatgpt = null, clientFac
     return id;
   }
 
-  async function fillOpenAI(p, photos, hint) {
+  const fillText = (photos, hint) => {
     const known = Object.entries(hint).filter(([, v]) => v !== "" && v != null && !(Array.isArray(v) && !v.length)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
-    const text = `Here ${photos.length === 1 ? "is the photo" : `are ${photos.length} photos`} of one item I want to sell.` +
-      (known.length ? `\nWhat I already know (trust these over the photos):\n${known.join("\n")}` : "") +
-      "\nResearch comparable prices, then give the complete listing.";
-    const images = photos.slice(0, 8).map((ph) => ({ type: "input_image", detail: "high", image_url: `data:${ph.mime || "image/jpeg"};base64,${fs.readFileSync(ph.path).toString("base64")}` }));
+    return `Here ${photos.length === 1 ? "is the photo" : `are ${photos.length} photos`} of one item I want to sell.` +
+      (known.length ? `\nWhat I already know (trust these over the photos):\n${known.join("\n")}` : "");
+  };
+  const fillOpenAI = (p, photos, hint) => askOpenAI(p, { system: SYSTEM, schema: FILL_SCHEMA, photos, what: "a listing",
+    text: fillText(photos, hint) + "\nResearch comparable prices, then give the complete listing." });
+  async function askOpenAI(p, { system, schema, photos, text, what }) {
+    const images = photoParts(photos, (ph) => ({ type: "input_image", detail: "high", image_url: `data:${ph.mime || "image/jpeg"};base64,${fs.readFileSync(ph.path).toString("base64")}` }), (t) => ({ type: "input_text", text: t }));
     let token = p === "chatgpt" ? await chatgpt.token() : String(cfg().openaiKey);
     const model = await modelFor(p, token);
     const ask = async (opt) => {
-      const content = [...images, { type: "input_text", text: opt.schema ? text : text + "\n\nReply with only one JSON object with exactly these keys: " + Object.keys(FILL_SCHEMA.properties).join(", ") + ". Prices are numbers in US dollars; comps is a list of {title, price, platform, sold, url}." }];
-      const call = () => respond({ api, token, model, instructions: SYSTEM, content, schema: opt.schema ? FILL_SCHEMA : null, search: opt.search, fetchImpl });
+      const content = [...images, { type: "input_text", text: opt.schema ? text : text + "\n\nReply with only one JSON object with exactly these keys: " + Object.keys(schema.properties).join(", ") + ". Prices are numbers in US dollars; comps is a list of {title, price, platform, sold, url}." }];
+      const call = () => respond({ api, token, model, instructions: system, content, schema: opt.schema ? schema : null, search: opt.search, fetchImpl });
       try { return await call(); }
       catch (e) {
         if (p === "chatgpt" && e.status === 401 && !opt.refreshed) { opt.refreshed = true; token = await chatgpt.token(true); return call(); }
@@ -97,9 +134,10 @@ export function createClosetAI({ readCfg = () => ({}), chatgpt = null, clientFac
     try {
       const raw = r.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
       fill = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-    } catch { throw new OpenAIError(502, "bad_json", "The model's answer wasn't a listing. Try again."); }
-    if (!fill || typeof fill !== "object" || Array.isArray(fill)) throw new OpenAIError(502, "bad_json", "The model's answer wasn't a listing. Try again.");
-    if (note) fill.notes = [String(fill.notes || ""), note].filter(Boolean).join(" ");
+    } catch { throw new OpenAIError(502, "bad_json", `The model's answer wasn't ${what}. Try again.`); }
+    if (!fill || typeof fill !== "object" || Array.isArray(fill)) throw new OpenAIError(502, "bad_json", `The model's answer wasn't ${what}. Try again.`);
+    if (note && schema === FILL_SCHEMA) fill.notes = [String(fill.notes || ""), note].filter(Boolean).join(" ");
+    else if (note) fill.summary = [String(fill.summary || ""), "(Comparables from the model's own knowledge: web search isn't available on this account.)"].filter(Boolean).join(" ");
     return { fill, usage: { ...r.usage, searches: r.searches }, model: lastModel[p], provider: p };
   }
 
@@ -108,30 +146,36 @@ export function createClosetAI({ readCfg = () => ({}), chatgpt = null, clientFac
     if (p === "chatgpt" || p === "openai") return fillOpenAI(p, photos, hint);
     return fillClaude(photos, hint);
   }
+  // Insights › Ask AI: why it hasn't sold and what to change (REVIEW_SCHEMA); brief: web/insights.js reviewBrief
+  async function review(photos, brief) {
+    const p = provider();
+    const text = `Here ${photos.length === 1 ? "is the photo" : `are the ${photos.length} photos`} of a listing that hasn't sold yet.\n\n${brief}\n\nResearch the market, then `;
+    if (p === "chatgpt" || p === "openai") { const r = await askOpenAI(p, { system: REVIEW_SYSTEM, schema: REVIEW_SCHEMA, photos, what: "a review", text: text + "give your review." }); return { review: r.fill, usage: r.usage, model: r.model, provider: p }; }
+    const r = await askClaude({ system: REVIEW_SYSTEM, schema: REVIEW_SCHEMA, photos, tool: "save_review", toolDesc: "Save your review of the listing. Call once, at the end.", text: text + "call save_review with your review." });
+    return { review: r.fill, usage: r.usage, model: r.model, provider: "claude" };
+  }
 
   function client() {
     const key = cfg().anthropicKey;
     return clientFactory(key ? { apiKey: String(key), maxRetries: 2, timeout: 240_000 } : { maxRetries: 2, timeout: 240_000 });
   }
 
-  // photos: [{ path, mime }] (JPEG or PNG, already at most 2048 px); hint: what the user typed so far (brand, size...)
-  async function fillClaude(photos, hint = {}) {
+  // photos: [{ path, mime, role?, note? }] (JPEG or PNG, at most 2048 px; role item|flaw|tag); hint: what the user typed so far
+  const fillClaude = (photos, hint = {}) => askClaude({ system: SYSTEM, schema: FILL_SCHEMA, photos, tool: "fill_listing", toolDesc: "Save the finished listing and price research. Call once, at the end.",
+    text: fillText(photos, hint) + "\nResearch comparable prices, then call fill_listing with the complete listing." });
+  async function askClaude({ system, schema, photos, tool, toolDesc, text }) {
     const c = client();
-    const content = [];
-    for (const p of photos.slice(0, 8)) content.push({ type: "image", source: { type: "base64", media_type: p.mime || "image/jpeg", data: fs.readFileSync(p.path).toString("base64") } });
-    const known = Object.entries(hint).filter(([, v]) => v !== "" && v != null && !(Array.isArray(v) && !v.length)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
-    content.push({ type: "text", text: `Here ${photos.length === 1 ? "is the photo" : `are ${photos.length} photos`} of one item I want to sell.` +
-      (known.length ? `\nWhat I already know (trust these over the photos):\n${known.join("\n")}` : "") +
-      "\nResearch comparable prices, then call fill_listing with the complete listing." });
+    const content = photoParts(photos, (p) => ({ type: "image", source: { type: "base64", media_type: p.mime || "image/jpeg", data: fs.readFileSync(p.path).toString("base64") } }), (t) => ({ type: "text", text: t }));
+    content.push({ type: "text", text });
     const tools = [
       { type: "web_search_20260318", name: "web_search", max_uses: 6, user_location: { type: "approximate", country: "US" } },
-      { name: "fill_listing", description: "Save the finished listing and price research. Call once, at the end.", input_schema: FILL_SCHEMA, strict: true },
+      { name: tool, description: toolDesc, input_schema: schema, strict: true },
     ];
     const messages = [{ role: "user", content }];
     let container, msg;
     for (let i = 0; i < 5; i++) {
       msg = await c.beta.messages.create({
-        model: MODEL, max_tokens: 16000, system: SYSTEM, tools, messages,
+        model: MODEL, max_tokens: 16000, system, tools, messages,
         thinking: { type: "adaptive" }, output_config: { effort: "medium" },
         betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
         ...(container ? { container } : {}),
@@ -141,12 +185,12 @@ export function createClosetAI({ readCfg = () => ({}), chatgpt = null, clientFac
       break;
     }
     if (msg.stop_reason === "refusal") throw Object.assign(new Error("Claude declined to describe this photo."), { status: 422 });
-    const call = msg.content.find((b) => b.type === "tool_use" && b.name === "fill_listing");
-    if (!call) throw Object.assign(new Error(msg.stop_reason === "pause_turn" ? "The price research took too long. Try again." : "Claude didn't finish the listing. Try again."), { status: 502 });
+    const call = msg.content.find((b) => b.type === "tool_use" && b.name === tool);
+    if (!call) throw Object.assign(new Error(msg.stop_reason === "pause_turn" ? "The research took too long. Try again." : `Claude didn't finish the ${tool === "fill_listing" ? "listing" : "review"}. Try again.`), { status: 502 });
     const usage = msg.usage || {};
     return { fill: call.input, usage: { input: usage.input_tokens || 0, output: usage.output_tokens || 0, searches: usage.server_tool_use?.web_search_requests || 0 }, model: msg.model || MODEL, provider: "claude" };
   }
-  return { fill, ready: () => !!provider(), info, provider };
+  return { fill, review, ready: () => !!provider(), info, provider };
 }
 
 // `ant auth login` stores a profile under ~/.config/anthropic/ that the SDK reads by itself
