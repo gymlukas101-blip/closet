@@ -12,7 +12,8 @@ It runs on your own computer: a small Node server and a web page, with your phon
 1. Install [Node.js](https://nodejs.org) (the LTS version).
 2. Double-click **start.cmd** (Windows) or **start.command** (Mac). The first start installs what it needs (a few
    minutes), then opens http://localhost:5190.
-   Or from a terminal: `npm install`, `npx playwright install chromium`, `npm start`.
+   Or from a terminal: `npm install`, then `npm start`. The browser the Closet posts with is set up by itself the
+   first time it's needed (Settings shows its progress).
 
 ## Updates and working together
 
@@ -37,7 +38,7 @@ origin**. For bigger changes, make a branch first (**Branch › New branch**) an
 |---|---|---|
 | **ChatGPT** | Fills in listings and researches prices, on your ChatGPT plan | Press **Sign in with ChatGPT** on the computer the Closet runs on (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
-| **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent |
+| **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent. For an e-mail provider the Closet doesn't know, a **Mail server** box appears: ask your provider for its IMAP server name |
 | **Marketplaces** | Posting to Depop and Grailed | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
 
@@ -78,21 +79,33 @@ So the Closet does the most it can without putting your accounts at risk:
 
 | Marketplace | Mode | What happens |
 |---|---|---|
-| Depop, Grailed | **You press Post** (default) | The Closet opens the sell page in your own signed-in browser, uploads the photos and fills in every field it finds. You check it and press Post; the listing link comes back by itself |
-| Depop, Grailed | **Auto** (opt-in) | The same, and it presses Post itself when every required field was found. Against the spirit of the marketplaces' rules: your account, your call |
-| Vinted | **Copy kit** | Save the photos, copy the title and description, open Vinted, paste the listing link back |
+| Depop, Grailed | **Fills it in, you press Post** (default) | The Closet opens the sell page in your own signed-in browser, uploads the photos and fills in every field it finds. You check it and press Post; the listing link comes back by itself |
+| Depop, Grailed | **Posts for me** (opt-in) | The same, and it presses Post itself when every required field was found. Against the spirit of the marketplaces' rules: your account, your call |
+| Vinted | **Post it yourself (copy & paste)** | Save the photos, copy the title and description, open Vinted, paste the listing link back. Depop and Grailed offer this too, under each item |
 
 A sale e-mail counts by itself only when your mail server confirms it came from the marketplace (DKIM or DMARC in
 its Authentication-Results). Anything else shows at the top of the Closet for you to check.
 
 **Sold anywhere** (from a sale e-mail or **Mark as sold**): the item is sold, and every other listing turns
-**Take down**. Press it to open that listing, take it down, then press **It's down**.
+**Take down**. Press it to open that listing, take it down, then press **It's down**. Marked sold by mistake? Open the
+item and press **Undo: not sold**: its listings go back to how they were.
 
 The sell-form field finders in `server/selectors.json` are first guesses: they could not be checked against the live
 sites. A field the Closet can't find is listed as "fill this yourself", never guessed. If a site changes, run
 `node server/post.mjs --calibrate depop` (or grailed): it saves what the form looks like, so the finders can be fixed.
 
 The full research, with sources: [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Labels and serial numbers
+
+Every item gets a serial number (like CL-26-0001; change the letters in Settings › Serial numbers). **Print label**
+on an item prints its QR code, serial number, brand, size and title, sized for 62 × 29 mm labels on a label printer
+(Brother QL, DYMO). Scanning the code with a phone opens the item, so the labels keep working only while the Closet
+computer keeps the same address on your Wi-Fi: in your router's settings, give that computer a fixed address
+(often called a "DHCP reservation").
+
+The serial number is also added to the end of each listing's description ("Ref CL-26-0001"), so a sale e-mail can be
+matched to the right item. Turn this off in Settings › Serial numbers if you'd rather not show it.
 
 ## Brand and marketplace logos
 
@@ -136,6 +149,7 @@ this computer only, start with `CLOSET_PHONE=off`.
 ```
 server/main.js       the server: the site, the API, the phone link, QR codes
 server/closet.js     the inventory: items, photos, filling, posting queue, sales (routes listed at the top)
+server/browser.js    sets up the posting browser (Playwright's Chromium) the first time it's needed
 server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom, sale e-mails), checked before saving
 server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
 server/logos.js      brand and marketplace logos (web/brands.js lists them)
