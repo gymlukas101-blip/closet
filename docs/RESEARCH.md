@@ -282,3 +282,96 @@ Nothing here was checked on a live, signed-in account.
 - Season: coats and knits from September to February (Depop trend posts; Plott Data).
 - Fees unchanged since docs above; Depop's boost fee is 12% from 23 March 2026; Vinted's buyer fee is now called the
   "Vinted fee" (October 2026).
+
+## Automation: tools, repos and connectors (checked 2026-12-17)
+
+Two research passes: one on marketplace automation, one on the image, AI and automation tools. Star counts and dates
+are what GitHub showed that day. Claims marked "unconfirmed" couldn't be checked against the source: depop.com,
+grailed.com and some vendor sites weren't reachable from the research machine. What was built from it, and what's
+next, is in docs/AUTONOMY.md.
+
+### Marketplaces
+- **Depop**
+  - Has an official Selling API (partnerapi.depop.com). It covers listings, orders, offers, and webhooks for orders
+    and likes, with OAuth2. It has an `auto_negotiate_offer_price` setting.
+  - Access is partner-only. Reports say it's invite-only or for high-volume sellers (unconfirmed).
+  - The unofficial endpoints are undocumented and change. The mobile-API ones need a faked TLS fingerprint, which is
+    easy to detect.
+  - Repos that claim to post through `api.depop.com` look like guesses.
+  - New US terms take effect on 2027-01-01 and restrict AI agents acting without permission.
+- **Grailed**
+  - No API.
+  - Search runs on Algolia, with an active index and a sold index (`Listing_sold_production`). The search-only key
+    is in grailed.com's page and rotates.
+  - Repos that read it: wavehs/grailed-scraper (2026-11) and kevinguii/crawli (MIT, `soldComps/grailed.ts`).
+  - Bump and price-drop bots are dead (2018–2021).
+  - Smart Pricing, offers to favoriters and the bump rules do most of what bots did.
+- **Vinted**
+  - The Pro Integrations API is for allowlisted business sellers only.
+  - The unofficial web API is behind DataDome, reCAPTCHA and TLS fingerprinting.
+  - figurophobia/vinted-mcp (MIT, 2026-12) is the most complete reference: your items, item_stats, create, edit, relist
+    and offers. It uses cookie import and its examples are EU sites; US support is unconfirmed.
+  - Terms from 2026-10-08 reportedly ban all unauthorised tools, cross-listers included. Crosslist stopped connecting
+    Vinted for new users.
+  - This is why the Closet keeps Vinted as copy and paste.
+- **Cross-listers**
+  - There's no mature open-source Vendoo or List Perfectly.
+  - Reference only:
+    - jlsookiki/secondhand-mcp (MIT): search on eBay, Depop and Poshmark.
+    - evanslyhan/resale-agent-skill-hub (MIT): pricing from the median of sold items, daily repricing with a floor,
+      and delisting when sold. Runs in mock mode by default.
+- **Sold prices**
+  - eBay Browse API: free, 5,000 calls a day, active listings only.
+  - eBay Marketplace Insights: sold items for 90 days. Limited release, usually refused.
+  - Terapeak: manual only.
+  - Grailed's sold index is the best free source for clothing.
+  - Depop has no sold search. Vinted shows asking prices only.
+  - No open-source clothing price model is maintained. The median of sold comps by brand, category, size and condition
+    is the usual method.
+
+### Tools
+- **Background removal**
+  - **@imgly/background-removal-node** is AGPL-3.0, so giving the app away means giving its source too. The Closet
+    already does that.
+  - **BiRefNet** (MIT, weights usable commercially) is the best open replacement. It runs in Node through
+    transformers.js (`onnx-community/BiRefNet_lite-ONNX`).
+  - **rembg** (MIT, Python) has a clothing model (`u2net_cloth_seg`).
+  - BRIA RMBG-2.0 is for non-commercial use only.
+  - **Photoroom** costs $0.02 an image; ghost mannequin and relighting are $0.10. It's the only ready-made ghost
+    mannequin.
+- **Understanding clothing**
+  - **Marqo-FashionSigLIP** (Apache-2.0, ONNX, about 60 MB quantised) does zero-shot type, colour and pattern, plus
+    similar items and duplicates.
+  - **sharp-phash** (MIT) finds duplicate photos.
+  - Tag OCR (PP-OCRv5 in Node) has unconfirmed licences, and the vision AI already reads tags better.
+  - The FTC's RN number lookup has no API.
+- **Scheduling**
+  - **croner** (MIT, no dependencies) if schedules grow. The Closet's 15-minute round needs nothing more.
+  - Light SQLite job queues exist, but all are young.
+- **Browser**
+  - **Patchright** is a drop-in Playwright with fewer bot signals, and the only one still maintained.
+  - playwright-extra stealth was last released in 2023.
+  - What works best in 2026: a headed window, the real installed Chrome, one stable profile per site, a person's pace,
+    and pausing to tell the owner when a challenge page appears. The Closet's helper already does all of this.
+- **Phone messages**
+  - **ntfy**: one HTTP POST, free, apps for iPhone and Android. The Closet uses this.
+  - Pushover costs $4.99 once per platform.
+- **E-mail**
+  - mailparser is in maintenance mode; its authors point to postal-mime.
+  - Gmail drops IMAP sessions after about 24 hours. The Closet polls every 5 minutes, so that doesn't affect it.
+  - Gmail push (Pub/Sub) needs a Google Cloud project, which is more setup than it saves for one person.
+- **Connectors**
+  - An MCP server for the app itself was the strongest pick. It lets Claude run the Closet by chat. Built as
+    server/mcp.js.
+  - ChatGPT connectors need a public HTTPS address, so not for now.
+  - Third-party "reseller" skills exist only on directory sites and are low-trust: ideas only.
+
+### What was built from this
+- Autopilot (server/closet.js `tick()`):
+  - fills new items by itself;
+  - reads views and likes once a day;
+  - catches listing pages that say sold, or that are gone (server/post.mjs `readPage`);
+  - runs a capped weekly AI review of slow listings;
+  - sends ntfy phone messages.
+- server/mcp.js: the Closet as an MCP server, with 12 tools.
+- docs/AUTONOMY.md: what's automatic, what's left and why, and the ranked next steps.

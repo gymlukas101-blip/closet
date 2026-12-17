@@ -179,6 +179,17 @@ function renderAlerts() {
     const guess = u.candidates?.[0];
     const pick = h("select", { "aria-label": "Which item sold" }, h("option", { value: "" }, "Pick the item that sold…"),
       ...open.map((i) => h("option", { value: i.id, selected: guess === i.id }, `${guess === i.id ? "Best guess: " : ""}${i.title || "Untitled"} · ${i.serial}`)));
+    if (u.page) { // the daily read found a listing page that says sold, or is gone: one tap to confirm
+      const it = S.items.find((i) => i.id === u.candidates?.[0]);
+      if (!it) continue;
+      out.push(h("div", { class: "alert bad unmatched" }, h("span", { class: "dot" }), h("p", null, u.page === "sold" ? `Sold on ${name}? ${it.title || it.serial}` : `${name} listing gone: ${it.title || it.serial}`,
+        h("small", null, u.page === "sold" ? `Its ${name} page says sold. Check your ${name} app, then confirm: the Closet then shows where to take it down.` : `Its ${name} page isn't there any more: it sold, or it was taken down. Check your ${name} app.`)),
+        h("div", { class: "alert-act" },
+          h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { itemId: it.id })) }, "Yes, it sold"),
+          h("button", { class: "small-btn", onclick: () => run(() => api("POST", `/api/closet/unmatched/${encodeURIComponent(u.id)}`, { dismiss: true })) }, "No"),
+          h("button", { class: "small-btn", onclick: () => openItem(it.id) }, "Open"))));
+      continue;
+    }
     out.push(h("div", { class: "alert bad unmatched" }, h("span", { class: "dot" }), h("p", null, `${name} sale e-mail${u.price ? ` (${usd(u.price, 2)})` : ""}: ${u.unverified ? "check it first" : "which item sold?"}`,
       h("small", null, u.unverified ? `This might not really be from ${name}: check your ${name} app first, then pick the item. “${u.subject}”` : `The Closet couldn't tell which item sold. “${u.subject}”`)),
       h("div", { class: "alert-act" }, pick,
@@ -961,7 +972,7 @@ function insViews(it, ins, V) {
   if (changedPart("i-vcheck", [canRead, it.statsCheck])) {
     const c = it.statsCheck, working = c?.state === "working";
     V.check.replaceChildren(...(!canRead ? [] : [h("div", { class: "read-row" }, working ? h("span", { class: "spin" }) : null,
-      h("span", { class: "read-msg" + (c?.state === "error" ? " bad" : "") }, c?.msg ? `${c.msg}${!working && c.at ? " · " + ago(c.at) : ""}` : "Or let the Closet open your live listings on this computer and copy the numbers."),
+      h("span", { class: "read-msg" + (c?.state === "error" ? " bad" : "") }, c?.msg ? `${c.msg}${!working && c.at ? " · " + ago(c.at) : ""}` : S.settings.auto?.stats !== false ? "The Closet reads them from your live listings by itself once a day (Autopilot), or now:" : "Or let the Closet open your live listings on this computer and copy the numbers."),
       h("button", { class: "small-btn", disabled: working, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/stats/check`, {})) }, working ? "Reading…" : "Read them for me"))]));
   }
 }
@@ -1208,7 +1219,6 @@ function aiGroup() {
     h("div", { class: "group" },
       h("div", { class: "cell" }, dot(connect.openai ? "ok" : "warn"), h("span", { style: "flex:1" }, "OpenAI API key", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, "No ChatGPT plan? A key from platform.openai.com, billed per item."))), keyRow(ok, "openai", connect.openai),
       h("div", { class: "cell" }, dot(connect.claude ? "ok" : "warn"), h("span", { style: "flex:1" }, "Claude API key", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, "From platform.claude.com. Used only when ChatGPT and OpenAI aren't set up."))), keyRow(ck, "claude", connect.claude))));
-  out.push(h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Fill in new items by themselves"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: S.settings.autoFill !== false, onchange: (e) => run(() => api("POST", "/api/closet/settings", { autoFill: e.target.checked })) }), h("i")))));
   return out;
 }
 
@@ -1217,6 +1227,32 @@ function openSettings() { go("#settings"); body.replaceChildren(); showSheet("se
 $("#open-settings").onclick = () => openSettings();
 const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
 // the phone link: only on the computer the Closet runs on (a phone just sees that it's in)
+// Autopilot: what the Closet does by itself while it runs (server/closet.js tick()), and messages to your phone (ntfy)
+function autopilotGroup() {
+  const a = S.settings.auto || {}, I = S.info || {}, ai = aiName(I.ai?.provider), ran = I.auto?.statsAt;
+  const sw = (label, sub, key, on, disabled = false) => h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, label, h("small", { style: "display:block;color:var(--label2);font-size:13px" }, sub)),
+    h("label", { class: "switch" }, h("input", { type: "checkbox", "aria-label": label, checked: !!on, disabled, onchange: (e) => run(() => api("POST", "/api/closet/settings", key === "autoFill" ? { autoFill: e.target.checked } : { auto: { [key]: e.target.checked } })) }), h("i")));
+  const per = h("select", { "aria-label": "Looks a day", onchange: () => run(() => api("POST", "/api/closet/settings", { auto: { reviewsPerDay: Number(per.value) } })) },
+    ...[1, 2, 3, 5, 10].map((n) => h("option", { value: n, selected: n === (a.reviewsPerDay ?? 2) }, `${n} a day`)));
+  const topic = h("input", { type: "text", value: a.notify || "", placeholder: "closet-…", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "ntfy topic" });
+  const saveTopic = () => run(async () => { await api("POST", "/api/closet/settings", { auto: { notify: topic.value.trim() } }); toast(topic.value.trim() ? "Saved" : "Phone messages off", "ok", "✓"); });
+  const make = () => { topic.value = "closet-" + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join(""); topic.focus(); };
+  return [
+    h("p", { class: "group-t" }, "Autopilot · works while the Closet is on"),
+    h("div", { class: "group" },
+      sw("Fill in new items by themselves", `${ai} writes the title, description and price a few seconds after the photos, and again after a new tag or wear photo (until it's listed).`, "autoFill", S.settings.autoFill !== false),
+      sw("Read views and likes every day", I.windows ? `Opens each live listing once a day, without a window, saves its numbers, and tells you if a listing page says sold.${ran ? " Last read " + new Date(ran).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) + "." : ""}` : "Needs the Closet running on a computer. Here, type the numbers in on each item's Insights.", "stats", a.stats !== false && I.windows, !I.windows),
+      sw(`${ai} looks at slow listings`, `After two weeks without a sale, ${ai} looks at the photos, price and numbers and says what to change. Each item at most once a week.${I.auto?.reviewsToday ? ` ${I.auto.reviewsToday} today.` : ""}`, "review", a.review !== false),
+      h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Looks at most"), per)),
+    h("p", { class: "group-t" }, "Messages on your phone"),
+    h("div", { class: "group" },
+      h("div", { class: "cell edit" }, h("label", null, "ntfy topic"), topic),
+      h("div", { class: "cell", style: "gap:8px" }, h("button", { class: "small-btn", onclick: make }, "Make one"), h("span", { style: "flex:1" }),
+        h("button", { class: "small-btn", disabled: !a.notify, onclick: () => run(async () => { await api("POST", "/api/closet/notify/test", {}); toast("Sent. Check your phone", "ok", "✓"); }) }, "Send a test"),
+        h("button", { class: "small-btn fill", onclick: saveTopic }, "Save"))),
+    h("p", { class: "hint" }, "Get the free ntfy app (App Store or Google Play), tap +, and subscribe to the same topic name. You'll hear when something sells and where to take it down, when a listing needs you, and when there's new advice. Anyone who knows the topic name can read it, so use a long, made-up one (Make one)."),
+  ];
+}
 function phoneGroup() {
   if (!phone || phone.here !== "computer") return [];
   if (!phone.on) return [h("p", { class: "group-t" }, "Phone"), h("p", { class: "hint" }, "Phone access is off, or this computer isn't on Wi-Fi. Connect this computer to Wi-Fi, then close the Closet's window and start it again, to add clothes with your phone's camera.")];
@@ -1260,6 +1296,8 @@ function renderSettings() {
       h("div", { class: "cell edit" }, h("label", null, "E-mail"), mu), h("div", { class: "cell edit" }, h("label", null, "App password"), mp), hostCell,
       h("div", { class: "cell" }, h("span", { style: "flex:1" }), h("button", { class: "small-btn fill", onclick: connectMail }, connect.mail ? "Replace" : "Connect"))),
     h("p", { class: "hint" }, "Depop, Grailed and Vinted e-mail you when something sells. The Closet reads only their mail, every 5 minutes, and never sends any. Gmail: turn on 2-Step Verification, then make an app password at myaccount.google.com/apppasswords."),
+
+    ...autopilotGroup(),
 
     h("p", { class: "group-t" }, "Marketplaces"),
     h("div", { class: "group" }, PLATFORMS.map((p) => {
