@@ -54,7 +54,7 @@ function platMark(p, cls = "plogo") {
   return tile;
 }
 
-const usd = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const usd = (n, d) => { if (n == null || !Number.isFinite(Number(n))) return "—"; d ??= Math.abs(Number(n) * 100 - Math.round(Number(n)) * 100) < 0.5 ? 0 : 2; return "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const ago = (iso) => { if (!iso) return ""; const s = (Date.now() - Date.parse(iso)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return Math.round(s / 3600) + " h ago"; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
 const photoUrl = (p, kind = "auto") => { if (!p) return ""; const v = p.v ? `?v=${p.v}` : ""; if (kind === "raw" || (kind === "auto" && p.cut !== true)) return `/api/closet/photo/${p.id}.jpg`; return `/api/closet/photo/${p.id}-cut.png${v}`; };
 
@@ -95,16 +95,17 @@ function helloLine() {
   const live = S.items.filter((i) => i.status === "listed").length, week = S.items.filter((i) => i.status === "sold" && i.sold?.at && Date.now() - Date.parse(i.sold.at) < 7 * 864e5);
   const made = week.reduce((a, i) => a + (Number(i.sold.price) || 0), 0), n = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
   if (!S.items.length) return "Your closet is ready. Add your first piece.";
-  const parts = [live ? `${n(live, "piece")} listed` : `${n(S.items.length, "piece")} in your closet`];
+  const mine = S.items.filter((i) => i.status !== "sold").length;
+  const parts = [live ? `${n(live, "piece")} listed` : `${n(mine, "piece")} in your closet`];
   if (week.length) parts.push(`${week.length} sold this week${made ? " for " + usd(made) : ""}`);
   return parts.join(" · ") + ".";
 }
 function hello(force = false) {
   mountMe();
   const day = new Date().toDateString();
-  if (!force && (ui.helloDone || localStorage.getItem("closet-hello") === day)) return;
-  ui.helloDone = true;
-  if (!force && (location.hash || document.querySelector("dialog[open]"))) return; // opened straight to an item (a scanned label): no hello over it
+  if (!force && (ui.helloDay === day || localStorage.getItem("closet-hello") === day)) return;
+  ui.helloDay = day;
+  if (!force && (location.hash || ui.sheet || document.querySelector("dialog[open]"))) return; // opened straight to an item (a scanned label): no hello over it
   try { localStorage.setItem("closet-hello", day); } catch {}
   $("#me").classList.add("away");
   greet({ name: ownerName(), line: helloLine(), dock: $("#me") }) || $("#me").classList.remove("away");
@@ -113,9 +114,15 @@ function hello(force = false) {
 // The Closet updates itself (server/update.js). When the server comes back as a newer version, the page loads the
 // new code by itself too: at once when nothing is open, else as soon as the open sheet is closed.
 function freshCode() {
-  const v = S.info?.app?.version; if (!v) return;
-  if (!ui.version) { ui.version = v; if (sessionStorage.getItem("closet-updated")) { sessionStorage.removeItem("closet-updated"); setTimeout(() => toast("The Closet updated itself", "ok", "✓"), 600); } return; }
-  if (v !== ui.version && !ui.sheet && !document.querySelector(".gate")) { sessionStorage.setItem("closet-updated", "1"); location.reload(); }
+  const a = S.info?.app; if (!a?.boot) return;
+  if (!ui.boot) { // this page's first look: remember which start of the server it belongs to
+    ui.boot = a.boot; ui.ver = a.version || "";
+    const was = sessionStorage.getItem("closet-was");
+    if (was !== null) { sessionStorage.removeItem("closet-was"); if (was !== ui.ver) setTimeout(() => toast("The Closet updated itself", "ok", "✓"), 600); }
+    return;
+  }
+  // the server started again (an update): load its code, unless something is open; then as soon as it's closed
+  if (a.boot !== ui.boot && !ui.sheet && !document.querySelector("dialog[open], .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
 }
 const sinceTxt = (iso) => { if (!iso) return "not yet"; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 function updateRows() {
@@ -125,8 +132,8 @@ function updateRows() {
   const btn = h("button", { class: "small-btn", disabled: ["checking", "updating", "restarting"].includes(a.state), onclick: () => run(async () => { btn.disabled = true; btn.textContent = "Looking…"; const r = await api("POST", "/api/update"); if (r.update?.state === "current") toast("You have the newest version", "ok", "✓"); }) }, "Check now");
   return [h("p", { class: "group-t" }, "Updates"),
     h("div", { class: "group" }, h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, a.auto ? "The Closet updates itself" : "Updates",
-      h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `${line}. Checked ${sinceTxt(a.checkedAt)}.`.replace("..", ".").replace("….", "…"), a.last?.state === "updated" ? ` Last updated ${sinceTxt(a.last.at)}.` : "")), btn)),
-    h("p", { class: "hint" }, "New versions come in by themselves, about once an hour, while nothing is running. Your clothes, photos, numbers and sign-ins stay exactly as they are: they live in their own folder, and a copy is saved before every update.")];
+      h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `${line}.${a.state === "off" && !a.checkedAt ? "" : ` Checked ${sinceTxt(a.checkedAt)}.`}`.replace("..", ".").replace("….", "…"), a.last?.state === "updated" ? ` Last updated ${sinceTxt(a.last.at)}.` : "")), btn)),
+    h("p", { class: "hint" }, (a.auto ? "New versions come in by themselves, about once an hour, while nothing is running. " : "") + "Your clothes, photos, numbers and sign-ins stay exactly as they are through an update: they live in their own folder, and a copy of the inventory file is saved before each one.")];
 }
 async function loadConnect() {
   try { connect = await (await fetch("/api/settings")).json(); } catch { connect = {}; }
@@ -655,10 +662,14 @@ const F = [
   ["condition", "Condition", "select", CONDITIONS.map((c) => [c, CONDITION_LABEL[c]])], ["color", "Colour", "text"], ["material", "Material", "text"], ["origin", "Made in", "text"],
   ["gender", "For", "select", GENDERS.map((g) => [g, GENDER_LABEL[g]])], ["era", "Decade", "text", null, "e.g. 90s, Y2K"],
 ];
+const savingFields = new Map();
 function buildFields(it, box) {
+  // while a save is on its way, a redraw from the server (which still has the old value) leaves that field alone
   const save = async (k, v, cell) => {
+    const key = it.id + ":" + k, mark = {}; savingFields.set(key, mark);
     try { await api("PATCH", `/api/closet/items/${it.id}`, { [k]: v }); cell?.classList.add("saved"); setTimeout(() => cell?.classList.remove("saved"), 1400); }
     catch (e) { toast(e.message, "bad"); }
+    finally { setTimeout(() => { if (savingFields.get(key) === mark) savingFields.delete(key); }, 400); }
   };
   const bind = (el, k, cell, conv = (x) => x) => { el.dataset.f = k; el.addEventListener("change", () => save(k, conv(el.value), cell)); };
   // the title is one line (it wraps on screen): Enter saves it, a pasted line break becomes a space
@@ -698,7 +709,7 @@ function patchFields(it, first) {
   let d = 0;
   for (const el of box.querySelectorAll("[data-f]")) {
     const k = el.dataset.f, v = it[k] ?? "";
-    if (document.activeElement === el || el.value === String(v)) continue;
+    if (document.activeElement === el || el.value === String(v) || savingFields.has(it.id + ":" + k)) continue;
     el.value = v;
     el._count?.();
     if (fromAI && v) { const c = el.closest(".cell") || el; c.classList.remove("fill-in"); void c.offsetWidth; c.style.setProperty("--d", d++); c.classList.add("fill-in"); }
@@ -827,7 +838,7 @@ async function publishAll(it) {
   });
 }
 function soldSheet(it) {
-  let where = PLATFORMS.find((p) => it.platforms[p].state === "live") || "depop";
+  let where = PLATFORMS.find((p) => it.platforms[p].state === "live") || "elsewhere"; // never posted: it sold somewhere else
   const price = moneyInput({ value: it.price, label: "Sold for, in dollars", onSave: async () => true });
   const seg = h("div", { class: "seg-mini" }, [...PLATFORMS, "elsewhere"].map((p) => h("button", { "aria-pressed": String(p === where), onclick: (e) => { where = p; for (const b of seg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); } }, PLATFORM[p]?.name || "Elsewhere")));
   ui.open = it.id;
@@ -840,6 +851,7 @@ function soldSheet(it) {
     h("button", { class: "big-btn", onclick: async () => {
       const n = parseMoney(price.value);
       if (n === undefined) return toast(`“${price.value}” isn't a price. Type a number, like 45 or 45.50.`, "bad");
+      if (n == null) { price.focus(); return toast("Type what it sold for first", "bad"); }
       const ok = await run(async () => { await api("POST", `/api/closet/items/${it.id}/sold`, { where, price: n }); return true; });
       if (ok) backTo(it.id);
     } }, "Mark sold"));
@@ -1546,7 +1558,7 @@ function renderSettings() {
 
     h("p", { class: "group-t" }, "You"),
     h("div", { class: "group" }, h("div", { class: "cell edit col-m" }, h("label", null, "Your name, for the hello each morning"),
-      h("input", { type: "text", value: ownerName(), maxlength: 24, "aria-label": "Your name", autocomplete: "off", onchange: (e) => { localStorage.setItem("closet-owner", e.target.value.trim()); toast("Saved", "ok", "✓"); } })),
+      h("input", { type: "text", style: "width:14ch;text-transform:none;font-family:inherit;letter-spacing:0", value: ownerName(), maxlength: 24, "aria-label": "Your name", autocomplete: "off", onchange: (e) => { localStorage.setItem("closet-owner", e.target.value.trim()); toast("Saved", "ok", "✓"); } })),
       h("button", { class: "cell", style: "color:var(--blue);width:100%;text-align:left", onclick: () => { closeSheet(); setTimeout(() => hello(true), 700); } }, "Play the hello")),
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),

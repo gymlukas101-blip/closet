@@ -67,7 +67,9 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
   log = () => {}, idle = () => true, restart = () => {}, canRestart = !!process.env.CLOSET_LAUNCHER, enabled = process.env.CLOSET_NO_UPDATE !== "1",
   now = () => new Date(), smokeMs = 25000, idleWaitMs = 60000, everyMs = 3600_000, firstMs = 20000 } = {}) {
   const UP = path.join(ROOT, ".update"), NEXT = path.join(UP, "next"), PREV = path.join(UP, "prev"), FILE = path.join(stateDir, "update.json");
-  const isGit = fs.existsSync(path.join(ROOT, ".git"));
+  const isGit = fs.existsSync(path.join(ROOT, ".git")), boot = Date.now().toString(36);
+  // a data folder kept inside the code folder is never part of the code: not saved as "the old code", not put back
+  const dataRel = path.relative(ROOT, stateDir).split(path.sep).join("/"), isData = (f) => !!dataRel && !dataRel.startsWith("..") && !path.isAbsolute(dataRel) && (f === dataRel || f.startsWith(dataRel + "/"));
   let mem = {}; try { mem = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
   let state = "idle", msg = "", working = null, timer = null, first = null, waiting = null;
   const keep = (o) => { Object.assign(mem, o); try { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(mem, null, 1)); } catch {} };
@@ -76,7 +78,7 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
   // the launcher wrote what it did with the last update: it worked, or it put the old code back
   try {
     const a = JSON.parse(fs.readFileSync(path.join(UP, "applied.json"), "utf8"));
-    if (a.rolledBack && mem.sha === a.sha) keep({ sha: a.from || "", last: { state: "rolled-back", sha: a.sha, at: a.at } });
+    if (a.rolledBack && mem.sha === a.sha) keep({ sha: a.from || "", files: mem.prevFiles || {}, last: { state: "rolled-back", sha: a.sha, at: a.at } });
   } catch {}
 
   async function current() {
@@ -130,10 +132,12 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
   }
   const copy = (from, to) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); };
   function swap(sha, from) {
-    const files = walk(NEXT), mine = walk(ROOT), known = mem.files || {}, stamp = now().toISOString().replace(/[:.]/g, "-"), saved = [];
+    const files = walk(NEXT).filter((f) => !isData(f)), mine = walk(ROOT).filter((f) => !isData(f)), known = mem.files || {}, stamp = now().toISOString().replace(/[:.]/g, "-"), saved = [];
     // the code as it is now, for the launcher to put back if the new one won't run
     fs.rmSync(PREV, { recursive: true, force: true });
     for (const f of mine) copy(path.join(ROOT, f), path.join(PREV, f));
+    // from here until the last file is in, the code is half old, half new: the launcher puts the old back if it finds this
+    fs.writeFileSync(path.join(UP, "applied.json"), JSON.stringify({ sha, from, at: now().toISOString(), swapping: true }));
     const setAside = (f) => { // a file changed by hand since the last update: kept, never lost
       const h = known[f]; if (!h || !fs.existsSync(path.join(ROOT, f)) || sha256(path.join(ROOT, f)) === h) return;
       copy(path.join(ROOT, f), path.join(UP, "yours", stamp, f)); saved.push(f);
@@ -148,9 +152,9 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
     }
     for (const f of mine) if (!(f in next) && CODE_DIRS.includes(f.split("/")[0])) { setAside(f); fs.rmSync(path.join(ROOT, f), { force: true }); changed++; }
     fs.rmSync(NEXT, { recursive: true, force: true });
-    if (!changed) { keep({ sha, files: next }); return false; } // a fresh download that was already the newest
+    if (!changed) { fs.rmSync(path.join(UP, "applied.json"), { force: true }); keep({ sha, files: next }); return false; } // a fresh download that was already the newest
     fs.writeFileSync(path.join(UP, "applied.json"), JSON.stringify({ sha, from, at: now().toISOString(), fresh: true }));
-    keep({ sha, at: now().toISOString(), files: next, last: { state: "updated", sha, from, at: now().toISOString(), saved } });
+    keep({ sha, at: now().toISOString(), files: next, prevFiles: known, last: { state: "updated", sha, from, at: now().toISOString(), saved } });
     return true;
   }
   async function whenIdle() {
@@ -181,7 +185,9 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
           const pull = await git("pull", "--ff-only", "origin", branch);
           if (pull.code !== 0) throw new Error("git pull didn't work: " + pull.out.trim().split("\n").pop().slice(0, 160));
           if (lock0 !== (fs.existsSync(path.join(ROOT, "package-lock.json")) ? sha256(path.join(ROOT, "package-lock.json")) : "")) await run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], { cwd: ROOT });
-          keep({ at: now().toISOString(), last: { state: "updated", sha: want, from: have, at: now().toISOString(), saved: [] } });
+          const got = await current();
+          if (got === have) { state = "yours"; msg = "This copy follows another home than the Closet's own, so it's left alone. Update it with git."; return info(); } // nothing came in: don't restart for it
+          keep({ gitSha: got, at: now().toISOString(), last: { state: "updated", sha: got, from: have, at: now().toISOString(), saved: [] } });
         } else {
           state = "updating"; msg = "Getting the new version…";
           await download(want);
@@ -213,7 +219,7 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
   }
   function info() {
     const sha = isGit ? (mem.gitSha || mem.sha || "") : (mem.sha || "");
-    return { state, msg, version: sha ? sha.slice(0, 7) : "", checkedAt: mem.checkedAt || null, updatedAt: mem.at || null, last: mem.last || null, auto: enabled && canRestart, kind: isGit ? "git" : "download" };
+    return { state, msg, boot, version: sha ? sha.slice(0, 7) : "", checkedAt: mem.checkedAt || null, updatedAt: mem.at || null, last: mem.last || null, auto: enabled && canRestart, kind: isGit ? "git" : "download" };
   }
   return {
     check, info,

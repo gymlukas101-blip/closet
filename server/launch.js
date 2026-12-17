@@ -20,15 +20,18 @@ function walk(dir, base = dir, out = []) {
   return out;
 }
 // the code from before the update, back where it was (files the update added to server/ and web/ go)
-function rollBack(a) {
+function rollBack(a, markBad = true) {
   if (!fs.existsSync(path.join(PREV, "server", "main.js"))) return false;
   const old = new Set(walk(PREV));
   for (const dir of ["server", "web"]) for (const f of walk(path.join(ROOT, dir))) if (!old.has(path.join(dir, f))) fs.rmSync(path.join(ROOT, dir, f), { force: true });
   for (const f of old) { fs.mkdirSync(path.dirname(path.join(ROOT, f)), { recursive: true }); fs.copyFileSync(path.join(PREV, f), path.join(ROOT, f)); }
-  write(path.join(UP, "bad.json"), [...new Set([...read(path.join(UP, "bad.json"), []), a.sha])].slice(-20));
-  write(APPLIED, { ...a, fresh: false, rolledBack: true });
+  if (markBad) write(path.join(UP, "bad.json"), [...new Set([...read(path.join(UP, "bad.json"), []), a.sha])].slice(-20));
+  write(APPLIED, { ...a, fresh: false, swapping: false, rolledBack: true });
   return true;
 }
+
+// an update that was cut off half-way (a power cut): put the old code back before starting
+{ const a = read(APPLIED, null); if (a?.swapping && rollBack(a, false)) console.error("\n  An update was cut off, so the Closet went back to the version from before it.\n"); }
 
 let child = null, stopping = false;
 function start() {

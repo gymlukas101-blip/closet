@@ -107,7 +107,7 @@ export function createCutout({ readCfg = () => ({}), fetchImpl = (...a) => globa
     return job;
   }
   async function scorePng(png) {
-    const sharp = (await loadLocal()).sharp;
+    const sharp = await sharpOnly();
     const { data, info: im } = await sharp(png).ensureAlpha().extractChannel(3).raw().toBuffer({ resolveWithObject: true });
     return maskScore(data, im.width, im.height);
   }
@@ -149,9 +149,34 @@ export function createCutout({ readCfg = () => ({}), fetchImpl = (...a) => globa
     return local;
   }
 
-  async function sharpOnly() { // sharp for the white studio copy, also when Photoroom does the cut
+  // the first engine's cut-out of one photo, in its own short process (server/cutout1.mjs), one at a time
+  let queue1 = Promise.resolve();
+  function firstCut(src) {
+    const job = queue1.then(() => new Promise((ok, bad) => {
+      const outPng = src + ".first.png";
+      const p = spawn(process.execPath, [path.join(HERE, "cutout1.mjs"), engineDir, src, outPng], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = "";
+      const timer = setTimeout(() => p.kill(), 3 * 60000);
+      p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { err = (err + d).slice(-400); });
+      p.on("error", (e) => { clearTimeout(timer); bad(e); });
+      p.on("close", (code) => {
+        clearTimeout(timer);
+        let r = null; try { r = JSON.parse(out.trim().split("\n").pop()); } catch {}
+        try {
+          if (code !== 0 || !r?.ok) throw new Error(r?.error || err.trim().split("\n").pop() || "stopped (" + code + ")");
+          ok(fs.readFileSync(outPng));
+        } catch (e) { bad(e); } finally { fs.rmSync(outPng, { force: true }); }
+      });
+    }));
+    queue1 = job.catch(() => {});
+    return job;
+  }
+
+  let sharpLib = null;
+  async function sharpOnly() { // sharp for the white studio copy, also when Photoroom does the cut (sharp alone: loading the whole engine here holds the server up for seconds)
     if (state !== "ready") return null;
-    try { return (await loadLocal()).sharp; } catch { return null; }
+    if (sharpLib) return sharpLib;
+    try { const m = await import(pathToFileURL(createRequire(path.join(engineDir, "package.json")).resolve("sharp")).href); return (sharpLib = m.default || m); } catch { return null; }
   }
 
   async function cut(src, outBase) {
@@ -170,9 +195,14 @@ export function createCutout({ readCfg = () => ({}), fetchImpl = (...a) => globa
           const ok = await install();
           if (!ok) return { ok: false, engine: "none", msg: lastErr || "Background removal isn't set up." };
         }
-        const { removeBackground, publicPath } = await loadLocal();
-        const blob = await removeBackground(pathToFileURL(src).href, { publicPath, model: "medium", output: { format: "image/png", quality: 1 } });
-        png = Buffer.from(await blob.arrayBuffer()); engine = "local";
+        try { png = await firstCut(src); }
+        catch (e) { // its own process didn't work on this computer: do it here, as before
+          log("background remover, in its own process: " + (e.message || e));
+          const { removeBackground, publicPath } = await loadLocal();
+          const blob = await removeBackground(pathToFileURL(src).href, { publicPath, model: "medium", output: { format: "image/png", quality: 1 } });
+          png = Buffer.from(await blob.arrayBuffer());
+        }
+        engine = "local";
         // the check, and the second opinion when it looks wrong
         const first = await scorePng(png);
         if (!first.ok) {

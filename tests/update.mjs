@@ -162,6 +162,47 @@ fs.writeFileSync(path.join(HOME, "browser", "depop", "profile", "Cookies"), "coo
   ok(JSON.parse(fs.readFileSync(path.join(HOME, "closet.json"), "utf8")).items.length === 3, "stopped cleanly with the data saved");
 }
 
+// ------------------------------------------------------------------ safeguards found in review
+{
+  // the data folder kept inside the code folder: it is never copied as "old code", so a rollback can't rewind it
+  const app = path.join(TMP, "app-in"), home = path.join(app, "data"), calls = [];
+  fs.cpSync(V.one.dir, app, { recursive: true });
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(app, "node_modules"), "junction");
+  fs.mkdirSync(path.join(home, "photos"), { recursive: true });
+  fs.writeFileSync(path.join(home, "closet.json"), JSON.stringify(DATA)); fs.writeFileSync(path.join(home, "photos", "ph_1.jpg"), "jpeg bytes");
+  const mk = () => createUpdater({ ROOT: app, stateDir: home, repo: "o/r", api: API, canRestart: true, restart: () => calls.push("restart"), smokeMs: 30000, idleWaitMs: 100 });
+  head = V.one; await mk().check();
+  head = V.two; const r = await mk().check();
+  ok(r.state === "restarting" && calls.length === 1 && r.boot, `data inside the code folder: the update still goes in (${JSON.stringify(r)})`);
+  ok(fs.existsSync(path.join(app, ".update", "prev", "server", "main.js")) && !fs.existsSync(path.join(app, ".update", "prev", "data")), "…and the saved old code holds no copy of the data");
+  ok(fs.readFileSync(path.join(home, "photos", "ph_1.jpg"), "utf8") === "jpeg bytes" && JSON.parse(fs.readFileSync(path.join(home, "closet.json"), "utf8")).items.length === 3, "…and the data is as it was");
+
+  // an update cut off half-way (a power cut while files were being swapped): the launcher puts the old code back
+  const mainJs = path.join(app, "server", "main.js"), good = fs.readFileSync(path.join(app, ".update", "prev", "server", "main.js"), "utf8");
+  fs.writeFileSync(mainJs, "this is half a file (");
+  fs.writeFileSync(path.join(app, ".update", "applied.json"), JSON.stringify({ sha: V.three.sha, from: V.one.sha, swapping: true }));
+  const port = 5600 + Math.floor(Math.random() * 300); let out = "";
+  const p = spawn(process.execPath, [path.join(app, "server", "launch.js")], { cwd: app, env: { ...process.env, CLOSET_HOME: home, PORT: String(port), CLOSET_PHONE: "off", CLOSET_NO_UPDATE: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+  p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
+  const up = await until(async () => (await fetch(`http://localhost:${port}/api/closet`)).ok, 30000);
+  ok(up && /An update was cut off/.test(out) && fs.readFileSync(mainJs, "utf8") === good, `an update cut off half-way: the old code is put back and the Closet starts (${out.slice(-300)})`);
+  let badList = []; try { badList = JSON.parse(fs.readFileSync(path.join(app, ".update", "bad.json"), "utf8")); } catch {}
+  ok(!badList.includes(V.three.sha), "…and that version isn't marked as bad: it is tried again later");
+  p.kill("SIGTERM"); await until(() => p.exitCode !== null, 5000);
+
+  // a git copy whose own home has nothing newer than it (a fork, a mirror): no restart, or it would restart for ever
+  const g = path.join(TMP, "app-git"), bare = path.join(TMP, "origin.git"), gcalls = [];
+  fs.cpSync(V.one.dir, g, { recursive: true });
+  const git = (cwd, ...a) => spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8" });
+  git(g, "init", "-q"); git(g, "checkout", "-q", "-B", "main"); git(g, "add", "-A"); git(g, "commit", "-q", "-m", "one");
+  git(TMP, "clone", "-q", "--bare", g, bare); git(g, "remote", "add", "origin", bare);
+  if (fs.existsSync(path.join(g, ".git")) && git(g, "rev-parse", "HEAD").status === 0) {
+    const gu = createUpdater({ ROOT: g, stateDir: path.join(TMP, "home-git"), repo: "o/r", api: API, canRestart: true, restart: () => gcalls.push("restart"), idleWaitMs: 100 });
+    head = V.three; const gr = await gu.check();
+    ok(gr.state === "yours" && !gcalls.length, `a git copy with nothing new at its own home doesn't restart (${JSON.stringify(gr)})`);
+  }
+}
+
 // ------------------------------------------------------------------ a data file that can't be read
 {
   const home = path.join(TMP, "home2"); fs.mkdirSync(path.join(home, "backups"), { recursive: true });

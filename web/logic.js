@@ -362,7 +362,8 @@ export function matches(it, q, filter = "all") {
   const hay = " " + fold([it.serial, it.title, it.brand, it.size, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era,
     it.description, ...(it.tags || [])].join(" ")) + " ";
   // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s")
-  return fold(q).split(" ").filter(Boolean).every((w) => hay.includes(w) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
+  // one or two letters (a size: "L", "XL") must be a whole word, or "L" would find every serial number
+  return fold(q).split(" ").filter(Boolean).every((w) => (w.length <= 2 ? hay.includes(" " + w + " ") : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
 }
 
 // ------------------------------------------------------------------ sale e-mails

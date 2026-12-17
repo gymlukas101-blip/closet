@@ -102,6 +102,7 @@ const server = http.createServer(async (req, res) => {
       // Settings › Updates: look for a newer version now (this computer only)
       if (parts[1] === "update" && req.method === "POST") {
         if (!local) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"ok":false,"error":"Do this on the computer the Closet runs on."}'); }
+        if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"ok":false,"error":"only from the Closet site"}'); }
         const r = await Promise.race([updater.check({ force: true }), new Promise((ok) => setTimeout(() => ok(updater.info()), 8000))]);
         closet.push();
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); return res.end(JSON.stringify({ ok: true, update: r }));

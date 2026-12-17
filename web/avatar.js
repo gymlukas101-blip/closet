@@ -223,7 +223,7 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
   const still = reduced();
   const a = createAvatar({ size: 220 });
   const wrap = document.createElement("div");
-  wrap.className = "hello"; wrap.setAttribute("role", "dialog"); wrap.setAttribute("aria-label", "Welcome back");
+  wrap.className = "hello"; wrap.setAttribute("role", "dialog"); wrap.setAttribute("aria-label", "Welcome back"); wrap.setAttribute("aria-modal", "true");
   const words = `${partOfDay(now.getHours())},`.split(" ");
   wrap.innerHTML = `<div class="hello-in"><div class="hello-av"><span class="hello-glow"></span></div>
     <h1 class="hello-t">${words.map((w, i) => `<span style="--i:${i}">${w}</span>`).join(" ")} <span class="hello-name" style="--i:${words.length}"></span></h1>
@@ -232,6 +232,11 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
   wrap.querySelector(".hello-p").textContent = line;
   wrap.querySelector(".hello-av").append(a.el);
   document.body.append(wrap);
+  // a real dialog: the page behind can't be reached or scrolled, and the keyboard starts on Continue
+  const before = document.activeElement, behind = [...document.body.children].filter((x) => x !== wrap && !x.inert), scroll0 = document.documentElement.style.overflow;
+  for (const x of behind) x.inert = true;
+  document.documentElement.style.overflow = "hidden";
+  wrap.querySelector(".hello-go").focus({ preventScroll: true });
   if (still) a.snap("happy");
   else { a.snap("wow"); a.play([["wow", 520], ["happy", 1500], ["laugh", 700], ["happy", 900], ["wink", 800], ["happy", 600]]); setTimeout(() => a.wave(2400), 500); }
   const move = (e) => { const r = a.el.getBoundingClientRect(); a.look((e.clientX - (r.left + r.width / 2)) / (innerWidth / 2), (e.clientY - (r.top + r.height / 2)) / (innerHeight / 2)); };
@@ -239,7 +244,13 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
   let gone = false;
   const close = () => {
     if (gone) return; gone = true; clearTimeout(timer); removeEventListener("pointermove", move); removeEventListener("keydown", key, true);
-    const end = () => { a.stop(); wrap.remove(); dock?.dispatchEvent(new CustomEvent("landed")); };
+    let ended = false;
+    const end = () => {
+      if (ended) return; ended = true;
+      a.stop(); wrap.remove(); for (const x of behind) x.inert = false; document.documentElement.style.overflow = scroll0;
+      try { before?.focus?.({ preventScroll: true }); } catch {}
+      dock?.dispatchEvent(new CustomEvent("landed"));
+    };
     if (still || !a.el.animate) return end();
     wrap.classList.add("out");
     // the avatar flies to its place by the title (FLIP: measure both, animate the difference)
@@ -247,6 +258,7 @@ export function greet({ name = "", line = "", dock = null, now = new Date(), sta
     if (to && to.width) {
       a.el.animate([{ transform: "none" }, { transform: `translate(${to.left + to.width / 2 - (from.left + from.width / 2)}px,${to.top + to.height / 2 - (from.top + from.height / 2)}px) scale(${to.width / from.width})` }],
         { duration: 620, easing: "cubic-bezier(.32,.72,0,1)", fill: "forwards" }).onfinish = end;
+      setTimeout(end, 900); // if the animation never reports back
     } else setTimeout(end, 420);
   };
   const key = (e) => { if (["Escape", "Enter", " "].includes(e.key)) { e.preventDefault(); e.stopPropagation(); close(); } };
