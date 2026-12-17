@@ -94,6 +94,17 @@ sites. A field the Closet can't find is listed as "fill this yourself", never gu
 
 The full research, with sources: [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## Brand and marketplace logos
+
+Items and marketplaces show their real logos. Nike, adidas, Puma, Reebok, New Balance, Fila, Jordan, Under Armour,
+The North Face, Uniqlo, Zara, H&M, Dior and Vinted are built in (from [Simple Icons](https://simpleicons.org), CC0).
+For about 200 other brands, Depop and Grailed included, the Closet fetches the brand's own website icon once (through
+Google's public site-icon service, else the brand's site) and keeps a copy in your data folder. Only the brand's web
+address is sent. A brand it doesn't know shows its name in text. The list is `DOMAINS` in `web/brands.js`.
+
+Brands' own typefaces are licensed and can't be shipped with the app; wordmark logos (Zara, Dior, H&M…) show the
+name in the brand's real lettering instead. Logos are the brands' trademarks, shown only to name an item's brand.
+
 ## Your data
 
 Everything that is yours lives outside this folder, so updating the code never touches it:
@@ -127,6 +138,7 @@ server/main.js       the server: the site, the API, the phone link, QR codes
 server/closet.js     the inventory: items, photos, filling, posting queue, sales (routes listed at the top)
 server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom, sale e-mails), checked before saving
 server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
+server/logos.js      brand and marketplace logos (web/brands.js lists them)
 server/ai.js         fills in the listing from the photos with a web price search: ChatGPT, else OpenAI, else Claude
 server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use
 server/mail.js       sale e-mails over IMAP
@@ -136,6 +148,7 @@ web/                 the site (no build step): index.html, app.js, app.css
 web/logic.js         rules shared by the site and the server: items, fees, listings per marketplace, sale matching
 tests/closet.mjs     npm test: the inventory, settings, server and posting helper
 tests/openai.mjs     npm test: Sign in with ChatGPT and OpenAI against a stand-in OpenAI on this computer
+tests/logos.mjs      npm test: brand logos against a stand-in icon service
 ```
 
 The item shape is at the top of `web/logic.js`.

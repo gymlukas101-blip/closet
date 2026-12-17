@@ -2,6 +2,7 @@
 // Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
 import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, FEES,
   netOf, readyCheck, listingFor, orderedPhotos, matches } from "./logic.js";
+import { LOGOS, DOMAINS, brandKey } from "./brands.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -18,6 +19,36 @@ function h(tag, attrs, ...kids) {
   for (const k of kids.flat(9)) if (k != null && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return n;
 }
+// ------------------------------------------------------------------ logos (web/brands.js, server/logos.js)
+const SVGNS = "http://www.w3.org/2000/svg";
+const darkHex = (hex) => { const n = parseInt(hex, 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 < 60; };
+// a brand's real logo, or null (then the name alone is shown). Near-black logos follow the text colour (dark mode).
+function brandMark(name, cls = "bmark", color = null) {
+  const k = brandKey(name), L = LOGOS[k] || (k === "hm" ? LOGOS.handm : null);
+  if (L) {
+    const svg = document.createElementNS(SVGNS, "svg"), path = document.createElementNS(SVGNS, "path");
+    const [, , w, hh] = L.box.split(" ").map(Number);
+    svg.setAttribute("viewBox", L.box); svg.setAttribute("class", cls + (L.word ? " word" : "")); svg.style.aspectRatio = `${w} / ${hh}`;
+    if (L.word) { svg.setAttribute("role", "img"); svg.setAttribute("aria-label", L.title); } else svg.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", L.path); path.setAttribute("fill", color || (darkHex(L.hex) ? "currentColor" : "#" + L.hex));
+    svg.append(path); return svg;
+  }
+  if (!DOMAINS[k]) return null;
+  return h("img", { class: cls + " img", src: `/api/logo/${k}`, alt: "", loading: "lazy", decoding: "async", onerror: (e) => e.target.remove() });
+}
+// the brand on a card: its logo and name, or its wordmark alone (the name in the brand's own lettering)
+function brandRow(it) {
+  const m = it.brand ? brandMark(it.brand) : null;
+  return h("small", { class: "brandrow", title: it.brand || "" }, m, m?.classList?.contains("word") ? null : it.brand || it.serial);
+}
+// a marketplace's logo tile; its first letter stays underneath until the logo loads (or if it can't)
+function platMark(p, cls = "plogo") {
+  const tile = h("span", { class: cls, style: `--c:${PLATFORM[p].color}`, title: PLATFORM[p].name }, h("span", { class: "pl-letter" }, PLATFORM[p].name[0]));
+  const m = LOGOS[p] ? brandMark(p, "pl-mark", "#fff") : brandMark(p, "pl-img");
+  if (m) { tile.append(m); if (m.tagName === "IMG") m.addEventListener("load", () => tile.classList.add("has-img")); else tile.classList.add("has-svg"); }
+  return tile;
+}
+
 const usd = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const ago = (iso) => { if (!iso) return ""; const s = (Date.now() - Date.parse(iso)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return Math.round(s / 3600) + " h ago"; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
 const photoUrl = (p, kind = "auto") => { if (!p) return ""; const v = p.v ? `?v=${p.v}` : ""; if (kind === "raw" || (kind === "auto" && p.cut !== true)) return `/api/closet/photo/${p.id}.jpg`; return `/api/closet/photo/${p.id}-cut.png${v}`; };
@@ -150,9 +181,9 @@ function card(it) {
     : it.status === "draft" ? h("span", { class: "badge" }, "Draft") : null;
   const btn = h("button", { "aria-label": `${it.title || "Untitled"}, ${it.serial}`, onclick: () => openItem(it.id) },
     h("div", { class: "ph" }, cover ? h("img", { src: photoUrl(cover), class: cover.cut === true ? "" : "raw", alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "ghost" }, "👕"), badge),
-    h("div", { class: "meta" }, h("small", null, it.brand || it.serial), h("b", null, it.title || "Untitled"),
+    h("div", { class: "meta" }, brandRow(it), h("b", null, it.title || "Untitled"),
       h("div", { class: "row" }, h("span", { class: "price" }, it.status === "sold" ? usd(it.sold?.price) : usd(it.price)),
-        h("span", { class: "pdots" }, PLATFORMS.map((p) => { const s = it.platforms[p].state; return h("i", { class: "pdot " + (s === "live" ? "on" : s === "sold" ? "sold" : ["review", "needs", "error", "delist"].includes(s) ? "warn" : ""), style: `--c:${PLATFORM[p].color}`, title: `${PLATFORM[p].name}: ${PSTATE_LABEL[s]}` }, PLATFORM[p].name[0]); })))));
+        h("span", { class: "pdots" }, PLATFORMS.map((p) => { const s = it.platforms[p].state; const d = platMark(p, "pdot " + (s === "live" ? "on" : s === "sold" ? "sold" : ["review", "needs", "error", "delist"].includes(s) ? "warn" : "")); d.title = `${PLATFORM[p].name}: ${PSTATE_LABEL[s]}`; return d; })))));
   if (!reduced && matchMedia("(hover: hover)").matches) {
     btn.addEventListener("pointermove", (e) => { const r = btn.getBoundingClientRect(), ph = btn.querySelector(".ph"); ph.style.setProperty("--ry", ((e.clientX - r.left) / r.width - .5) * 7 + "deg"); ph.style.setProperty("--rx", (.5 - (e.clientY - r.top) / r.height) * 7 + "deg"); });
     btn.addEventListener("pointerleave", () => { const ph = btn.querySelector(".ph"); ph.style.setProperty("--rx", "0deg"); ph.style.setProperty("--ry", "0deg"); });
@@ -357,7 +388,8 @@ function patchFields(it, first) {
     el.value = v;
     if (fromAI && v) { const c = el.closest(".cell") || el; c.classList.remove("fill-in"); void c.offsetWidth; c.style.setProperty("--d", d++); c.classList.add("fill-in"); }
   }
-  const bl = box.querySelector('[data-show="brandline"]'); bl.textContent = [it.brand, it.size && `Size ${it.size}`].filter(Boolean).join(" · ");
+  const bl = box.querySelector('[data-show="brandline"]'); { const m = it.brand ? brandMark(it.brand) : null, word = m?.classList?.contains("word");
+    bl.replaceChildren(...[m, [word ? "" : it.brand, it.size && `Size ${it.size}`].filter(Boolean).join(" · ")].filter(Boolean)); }
   const tags = box.querySelector('[data-show="tags"]');
   tags.replaceChildren(...it.tags.map((t) => h("span", { class: "tag" }, "#" + t, h("button", { "aria-label": `Remove ${t}`, onclick: () => api("PATCH", `/api/closet/items/${it.id}`, { tags: it.tags.filter((x) => x !== t) }).catch((e) => toast(e.message, "bad")) }, "×"))), tags._input);
 }
@@ -392,7 +424,7 @@ function renderPlats(it, box, actions) {
     if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: (e) => { if (S.info.windows) { e.preventDefault(); run(() => api("POST", `/api/closet/items/${it.id}/open/${p}`, {})); } } }, "Take down") : null,
       h("button", { class: "small-btn", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "removed" })) }, "It's down"));
     const msg = s.msg || (s.state === "live" ? `Listed ${ago(s.at)}` : s.state === "off" ? (mode === "kit" ? "You post it (copy kit)" : mode === "auto" ? "Posts by itself" : "Fills the form, you press Post") : "");
-    return h("div", { class: "plat" }, h("span", { class: "plogo", style: `--c:${PLATFORM[p].color}` }, PLATFORM[p].name[0]),
+    return h("div", { class: "plat" }, platMark(p),
       h("div", { class: "pm" }, h("b", null, PLATFORM[p].name, s.state !== "off" ? h("span", { class: "pill " + s.state }, PSTATE_LABEL[s.state]) : null), msg ? h("small", { title: msg }, msg) : null), ...btns);
   })));
   const canAll = ready.ok && it.status !== "sold" && PLATFORMS.some((p) => ["off", "error", "removed", "needs"].includes(it.platforms[p].state));
@@ -568,7 +600,7 @@ function renderSettings() {
     h("div", { class: "group" }, PLATFORMS.map((p) => {
       const pi = I.platforms?.[p] || {};
       const modes = (pi.modes || []).length < 2 ? null : h("div", { class: "seg-mini" }, (pi.modes || []).map((md) => h("button", { "aria-pressed": String(md === pi.mode), onclick: () => { if (md === "auto" && !confirm(`${PLATFORM[p].name} auto-posting presses Post for you. Marketplaces' rules discourage automated posting; a flagged account can be limited. Turn it on?`)) return; run(() => api("POST", "/api/closet/settings", { modes: { [p]: md } })); } }, { assist: "You press Post", auto: "Auto", kit: "Copy kit" }[md])));
-      return h("div", { class: "plat set" }, h("span", { class: "plogo", style: `--c:${PLATFORM[p].color}` }, PLATFORM[p].name[0]),
+      return h("div", { class: "plat set" }, platMark(p),
         h("div", { class: "pm" }, h("b", null, PLATFORM[p].name), h("small", null, p === "vinted" ? "Vinted's terms ban listing apps: you paste it in" : pi.signedIn ? "Signed in on this computer" : "Not signed in yet")),
         p !== "vinted" ? h("button", { class: "small-btn", disabled: !I.windows, title: I.windows ? "" : "Sign-in opens a window on the computer the Closet runs on", onclick: () => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }) }, pi.signedIn ? "Sign in again" : "Sign in") : null, modes);
     })),

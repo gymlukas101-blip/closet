@@ -7,7 +7,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server/main.js",
-    "test": "node tests/closet.mjs && node tests/openai.mjs",
+    "test": "node tests/closet.mjs && node tests/openai.mjs && node tests/logos.mjs",
     "browser": "playwright install chromium"
   },
   "dependencies": {

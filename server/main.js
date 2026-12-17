@@ -19,6 +19,7 @@ import { STATE, CONFIG } from "./paths.js";
 import { createCloset } from "./closet.js";
 import { createSettings } from "./settings.js";
 import { createChatGPT } from "./openai.js";
+import { createLogos } from "./logos.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
@@ -33,6 +34,7 @@ let chatgpt = null;
 const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); }, chatgpt: { start: (...a) => chatgpt.start(...a), signOut: (...a) => chatgpt.signOut(...a), status: () => chatgpt.status(), listModels: () => chatgpt.listModels() } });
 chatgpt = createChatGPT({ read: settings.read, update: settings.update, log: (m) => console.log("[closet]", m) });
 closet = createCloset({ ROOT, readCfg: settings.read, chatgpt });
+const logos = createLogos({ dir: path.join(STATE, "logos") });
 
 // this computer's Wi-Fi / LAN address, for the phone link: virtual adapters (VirtualBox, VMware, Hyper-V, WSL, Docker,
 // VPNs) are skipped, and Wi-Fi or Ethernet goes first
@@ -82,6 +84,7 @@ const server = http.createServer(async (req, res) => {
     if (parts[0] === "api") {
       if (parts[1] === "closet") return closet.handle(req, res, parts);
       if (parts[1] === "settings") return settings.handle(req, res, parts);
+      if (parts[1] === "logo") return logos.handle(req, res, parts[2]);
       // a QR code for a link on this site (labels, the phone link): drawn here, so the site needs no extra code
       if (parts[1] === "qr" && req.method === "GET") {
         const u = url.searchParams.get("u") || "";
