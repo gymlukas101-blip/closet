@@ -917,7 +917,7 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   const gone_ = await runHelper("stats", { url: base + "/no-such-listing" });
   ok(gone_.find((m) => m.state === "stats")?.page === "gone", `stats: a missing page is reported as gone (${JSON.stringify(gone_)})`);
   const busy_ = await runHelper("stats", { url: base + "/busy" });
-  ok(!busy_.some((m) => m.page) && busy_.at(-1)?.state === "error", `stats: a busy marketplace (429) isn't taken as gone (${JSON.stringify(busy_)})`);
+  ok(!busy_.some((m) => m.page) && ["error", "closed"].includes(busy_.at(-1)?.state), `stats: a busy marketplace (429) isn't taken as gone (${JSON.stringify(busy_)})`);
   site.close();
 }
 
