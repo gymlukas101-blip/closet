@@ -69,20 +69,24 @@ import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listi
 import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
-import { createClosetAI, aiError, MODEL } from "./ai.js";
+import { createClosetAI, aiError, aiNeedsSignIn, MODEL } from "./ai.js";
 const AI_NAME = { chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" };
 import { createClosetMail } from "./mail.js";
+import { createComps, queryFor } from "./comps.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
 const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
-const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "" };
+// what Autopilot does (Settings › Autopilot). cuts: "off" | "ask" (a one-tap question) | "auto" (cuts by itself)
+const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
+const CUT_MAX = 20; // Autopilot never cuts more than this % at once by itself: a bigger cut is a question
+const fmt$ = (n) => "$" + (Number(n) % 1 ? Number(n).toFixed(2) : Number(n));
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
 export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
   ai = null, chatgpt = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
-  fetchImpl = (...a) => globalThis.fetch(...a), autoFillWait = 8000, tickMs = 15 * 60_000,
+  fetchImpl = (...a) => globalThis.fetch(...a), autoFillWait = 8000, tickMs = 15 * 60_000, comps = null, takeDownWait = 10 * 60_000, priceWait = 20_000, paceMs = () => 30_000 + Math.random() * 30_000,
   canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
   const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
   const JOBS = path.join(STATE, "jobs");
@@ -100,6 +104,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   const filling = new Set(), reviewing = new Set();
   const signins = {}; // marketplace → { state: working|signed-in|needs|error, msg, at }: the last sign-in window
   const browser = createBrowserSetup({ root: ROOT, spawnImpl, log, onChange: () => changed() });
+  const market = comps || createComps({ dir: STATE, fetchImpl, log });
 
   function load() {
     let s = null;
@@ -110,7 +115,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     s.autoRan ||= {};
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
-    s.unmatched ||= []; s.seenMail ||= [];
+    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {};
+    // the price each live listing shows (older data: the item's price)
+    for (const it of s.items) for (const p of PLATFORMS) { const pl = it.platforms[p]; if (pl && ["live", "delist"].includes(pl.state) && pl.price === undefined) pl.price = it.price ?? null; }
     // a helper that was running when the server stopped is gone: its "posting" is a failed try now
     for (const it of s.items) for (const p of PLATFORMS) if (["posting", "queued"].includes(it.platforms[p]?.state)) { it.platforms[p].state = "error"; it.platforms[p].msg = "Stopped when the Closet restarted. Post again."; }
     // the same for a fill or a background removal that was under way: never "working" forever
@@ -133,14 +140,16 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   function push() { const s = "event: state\ndata: " + JSON.stringify(view()) + "\n\n"; for (const r of sse) { try { r.write(s); } catch { sse.delete(r); } } }
   const flush = () => { clearTimeout(saveT); try { fs.writeFileSync(FILE, JSON.stringify(st, null, 1)); } catch {} };
 
-  function signedIn(p) { return fs.existsSync(path.join(browserDir(p), "account.json")); }
+  // signed in on this computer: a sign-in finished once, and no job has found it signed out since (st.signedOut)
+  function signedIn(p) { return !st.signedOut?.[p] && fs.existsSync(path.join(browserDir(p), "account.json")); }
+  function lostSignIn(p, why) { if (!st.signedOut[p]) { st.signedOut[p] = { at: now().toISOString(), why: String(why || "").slice(0, 200) }; notify(`Sign in to ${PLATFORM[p].name} again`, "The Closet was signed out. Open it on your computer and press Sign in.", { tags: ["key"] }); changed(); } }
   function view() {
     const c = cut.info();
     return {
       items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
       info: {
         ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
-        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p), signin: signins[p] || null }])),
+        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
         auto: { statsAt: st.autoRan.stats || null, reviewsToday: st.autoRan.reviewDay === now().toISOString().slice(0, 10) ? st.autoRan.reviews || 0 : 0 },
@@ -154,7 +163,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   function stamp(it) {
     for (const p of PLATFORMS) {
       const s = it.platforms[p]; if (!s) continue;
-      if (s.state === "live" && !s.liveAt) s.liveAt = s.at || now().toISOString();
+      if (s.state === "live" && !s.liveAt) { s.liveAt = s.at || now().toISOString(); s.price = it.price ?? null; } // went up at this price
+      if (s.state !== "delist" && s.downAt) s.downAt = null;
+      if (s.state !== "live" && s.priceDue != null) s.priceDue = null;
       else if (["off", "removed"].includes(s.state) && s.liveAt) s.liveAt = null;
     }
     const first = PLATFORMS.map((p) => it.platforms[p]?.liveAt).filter(Boolean).sort()[0];
@@ -242,9 +253,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
     if (filling.has(iid)) return;
-    if (!brain.ready()) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it fills this in."), { status: 409 });
+    if (!brain.ready()) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it fills this in."), { status: 409, need: "ai" });
     filling.add(iid);
-    it0.ai = { ...it0.ai, state: "working", msg: "", at: now().toISOString() }; put(it0);
+    it0.ai = { ...it0.ai, state: "working", msg: "", need: "", at: now().toISOString() }; put(it0);
     try {
       // the original photos: labels and tags read best before the cut-out
       const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
@@ -252,10 +263,11 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const r = await brain.fill(photos, hint);
       const it = find(iid); if (!it) return;
       put(applyFill(it, r.fill, now().toISOString(), AI_NAME[r.provider] || "AI"));
+      if (st.settings.auto.comps && !(it.soldComps?.at && now() - Date.parse(it.soldComps.at) < 864e5)) lookComps(it.id).catch(() => {});
       log(`filled ${it.serial} (${r.usage.input} in, ${r.usage.output} out, ${r.usage.searches} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;
-      it.ai = { ...it.ai, state: "error", msg: aiError(e), at: now().toISOString() }; put(it);
+      it.ai = { ...it.ai, state: "error", msg: aiError(e), need: aiNeedsSignIn(e) ? "ai" : "", at: now().toISOString() }; put(it);
     } finally { filling.delete(iid); }
   }
 
@@ -264,10 +276,10 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const it0 = find(iid);
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
-    if (!brain.ready() || !brain.review) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it can look at this listing."), { status: 409 });
+    if (!brain.ready() || !brain.review) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it can look at this listing."), { status: 409, need: "ai" });
     if (reviewing.has(iid)) return;
     reviewing.add(iid);
-    it0.review = { ...(it0.review || {}), state: "working", msg: "", started: now().toISOString() }; put(it0);
+    it0.review = { ...(it0.review || {}), state: "working", msg: "", need: "", started: now().toISOString() }; put(it0);
     try {
       const ins = insights(it0, { now: now().getTime(), items: st.items });
       const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
@@ -280,7 +292,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       log(`reviewed ${it.serial} (${r.usage?.input || 0} in, ${r.usage?.output || 0} out, ${r.usage?.searches || 0} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;
-      it.review = { ...(it.review || {}), state: "error", msg: aiError(e) }; put(it);
+      it.review = { ...(it.review || {}), state: "error", msg: aiError(e), need: aiNeedsSignIn(e) ? "ai" : "" }; put(it);
     } finally { reviewing.delete(iid); }
   }
 
@@ -306,6 +318,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (m.page === "sold" || m.page === "gone") pageSays(it, job.platform, m.page);
       return put(it);
     }
+    if (m.state === "needs" && m.code === "signin") lostSignIn(job.platform, m.msg);
     if (!["closed", "error", "needs"].includes(m.state) || c.done?.includes(job.platform)) return;
     c.done = [...(c.done || []), job.platform];
     c.left = Math.max(0, (c.left || 1) - 1);
@@ -366,6 +379,34 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       st.autoRan.stats = t.toISOString();
       for (const it of st.items) if (["listed", "sold"].includes(it.status)) { try { if (checkStats(it, true).length) out.stats++; } catch {} }
     }
+    out.down = dueTakeDowns(); // also after a restart
+    // price cuts: a question (one tap) or, if you chose it, by itself; only after a week listed and a week since the
+    // last change, never under your lowest price, never more than CUT_MAX% at once by itself
+    out.cuts = 0; out.asked = 0;
+    if (a.cuts !== "off") {
+      const day = t.toISOString().slice(0, 10);
+      if (st.autoRan.cutDay !== day) Object.assign(st.autoRan, { cutDay: day, cuts: 0 });
+      for (const it of st.items) {
+        if (it.status !== "listed") continue;
+        const ins = insights(it, { now: t.getTime(), items: st.items }), sg = ins.suggestion;
+        if (sg.action !== "drop" || !sg.price || ins.days.listed < 7 || (ins.days.sincePrice ?? 99) < 7 || (ins.floor && sg.price < ins.floor)) continue;
+        if (a.cuts === "auto" && sg.pct <= CUT_MAX && st.autoRan.cuts < a.cutsPerDay) {
+          const old = it.price; st.autoRan.cuts++; out.cuts++;
+          cutTo(it, sg.price, "Autopilot");
+          notify(`Price cut: ${it.title || it.serial}`, `${fmt$(old)} → ${fmt$(sg.price)}. ${sg.title}.`, { tags: ["chart_with_downwards_trend"], itemId: it.id });
+        } else if (!it.cutAsk || Number(it.cutAsk.price) !== Number(sg.price)) {
+          it.cutAsk = { price: sg.price, from: it.price, pct: sg.pct, why: sg.title, at: t.toISOString() }; put(it); out.asked++;
+          notify(`Cut ${it.title || it.serial} to ${fmt$(sg.price)}?`, `${sg.title}. One tap in the Closet.`, { tags: ["chart_with_downwards_trend"], itemId: it.id });
+        }
+      }
+    }
+    // what similar pieces sold for: once a week per item, a few a round, one at a time
+    out.comps = 0;
+    if (a.comps) {
+      const due = st.items.filter((it) => ["listed", "ready"].includes(it.status) && queryFor(it) && it.soldComps?.state !== "working"
+        && !(it.soldComps?.at && t - Date.parse(it.soldComps.at) < 7 * 864e5) && !(it.soldComps?.state === "error" && it.soldComps.tried && t - Date.parse(it.soldComps.tried) < 864e5)).slice(0, 3);
+      for (const it of due) { out.comps++; await lookComps(it.id).catch(() => {}); const x = find(it.id); if (x?.soldComps?.state === "error") { x.soldComps.tried = t.toISOString(); } }
+    }
     if (a.review && brain.ready() && brain.review) {
       const day = t.toISOString().slice(0, 10);
       if (st.autoRan.reviewDay !== day) Object.assign(st.autoRan, { reviewDay: day, reviews: 0 });
@@ -382,6 +423,116 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     return out;
   }
   let tickTimer = null, firstTick = null;
+
+  // ---------------------------------------------------------------- your live listings follow the Closet
+  // A price change here (yours, or Autopilot's cut) goes to each live listing: Depop and Grailed by the helper (in a
+  // small window, your signed-in profile); Vinted, or when the helper can't, you change it there and press Done.
+  const priceTimers = new Map(); let downTimer = null;
+  const waitWords = () => { const m = Math.max(1, Math.round(takeDownWait / 60000)); return `${m} minute${m === 1 ? "" : "s"}`; };
+  function syncPricesSoon(iid, wait = priceWait) { clearTimeout(priceTimers.get(iid)); priceTimers.set(iid, setTimeout(() => { priceTimers.delete(iid); syncPrices(iid); }, wait)); }
+  function syncPrices(iid) {
+    const it = find(iid); if (!it || it.status === "sold" || !(Number(it.price) > 0)) return;
+    for (const p of PLATFORMS) {
+      const s = it.platforms[p]; if (s.state !== "live") continue;
+      for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id && queue[i].platform === p && queue[i].mode === "reprice") queue.splice(i, 1);
+      if (Number(s.price) === Number(it.price)) { if (s.priceDue != null) Object.assign(s, { priceDue: null, msg: "" }); continue; }
+      const name = PLATFORM[p].name;
+      const byHelper = st.settings.auto.prices && st.settings.modes[p] !== "kit" && s.url && canShowWindows() && signedIn(p);
+      s.priceDue = it.price;
+      s.msg = byHelper ? `Changing the price to ${fmt$(it.price)} on ${name}…` : `Change the price to ${fmt$(it.price)} on ${name}, then press Done.`;
+      if (byHelper) queue.push({ itemId: it.id, platform: p, mode: "reprice", url: s.url, price: it.price });
+    }
+    put(it); next();
+  }
+  // a sold item's other listings come down by themselves after a short wait (time to undo a wrong sale)
+  function planTakeDown(it) {
+    if (!st.settings.auto.takeDown) return;
+    let any = false;
+    for (const p of PLATFORMS) {
+      const s = it.platforms[p];
+      if (s.state !== "delist" || s.downAt || st.settings.modes[p] === "kit" || !s.url || !canShowWindows() || !signedIn(p) || (s.downTries || 0) >= 2) continue;
+      s.downAt = new Date(now().getTime() + takeDownWait).toISOString();
+      s.msg = `Coming down by itself in ${waitWords()} (Autopilot). Undo the sale before then to keep it up.`;
+      any = true;
+    }
+    if (any) { clearTimeout(downTimer); downTimer = setTimeout(dueTakeDowns, takeDownWait + 50); }
+  }
+  function takeDownNow(it, p) {
+    const s = it.platforms[p];
+    if (queue.some((j) => j.itemId === it.id && j.platform === p && j.mode === "delist")) return;
+    Object.assign(s, { downAt: null, msg: "Taking it down…" });
+    queue.push({ itemId: it.id, platform: p, mode: "delist", url: s.url });
+  }
+  function dueTakeDowns() {
+    const t = now().getTime(); let n = 0;
+    for (const it of st.items) if (it.status === "sold") for (const p of PLATFORMS) {
+      const s = it.platforms[p];
+      if (s.state === "delist" && s.downAt && Date.parse(s.downAt) <= t) { takeDownNow(it, p); put(it); n++; }
+    }
+    if (n) next();
+    return n;
+  }
+  // what the helper said about a price change or a take-down
+  function onEdit(job, m) {
+    const it = find(job.itemId); if (!it) return;
+    const s = it.platforms[job.platform], name = PLATFORM[job.platform].name;
+    if (m.state === "needs" && m.code === "signin") lostSignIn(job.platform, m.msg);
+    if (job.mode === "reprice") {
+      if (m.state === "posting" || m.state === "review") s.msg = m.msg || s.msg;
+      else if (m.state === "repriced") { Object.assign(s, { price: Number(m.price), msg: "" }); if (Number(s.priceDue) === Number(m.price)) s.priceDue = null; logTo(it, `Price on ${name} is now ${fmt$(m.price)}`); }
+      else if (m.state === "closed") { if (s.priceDue != null) s.msg = `Did you save ${fmt$(s.priceDue)} on ${name}? If so, press Done.`; }
+      else if (m.state === "needs" || m.state === "error") {
+        s.priceDue = job.price;
+        s.msg = `Couldn't change the price on ${name}${m.msg ? ` (${m.msg.replace(/\.$/, "")})` : ""}. Change it to ${fmt$(job.price)} there yourself, then press Done.`;
+        notify(`Change the price on ${name}`, `${it.title || it.serial}: to ${fmt$(job.price)}. ${m.msg || ""}`, { tags: ["warning"], itemId: it.id });
+      }
+    } else {
+      if (m.state === "posting") s.msg = m.msg || s.msg;
+      else if (m.state === "removed") {
+        Object.assign(s, { state: "removed", msg: "", downAt: null, at: now().toISOString() }); logTo(it, `Taken down on ${name} (Autopilot)`);
+        notify(`Taken down on ${name}`, `${it.title || it.serial} is down on ${name}.`, { tags: ["white_check_mark"], itemId: it.id });
+      } else if (m.state === "needs" || m.state === "error") {
+        Object.assign(s, { downAt: null, downTries: (s.downTries || 0) + 1, msg: `${m.msg || "Couldn't take it down."} Press Take down to open it, delete it there, then press It's down.` });
+        notify(`Take it down on ${name} yourself`, `${it.title || it.serial} sold. ${m.msg || ""}`, { tags: ["warning"], itemId: it.id });
+      }
+    }
+    s.at = now().toISOString(); put(it);
+  }
+  // after a sign-in: what was waiting for it runs now
+  function resumeAfterSignIn(p) {
+    for (const it of st.items) {
+      const s = it.platforms[p];
+      if (s.state === "live" && s.priceDue != null) syncPricesSoon(it.id, 1000);
+      if (s.state === "delist" && !s.downAt && it.status === "sold") planTakeDown(it);
+    }
+  }
+  // what similar pieces sold for on Grailed (server/comps.js); saved on the item, shown in Insights
+  const looking = new Set();
+  async function lookComps(iid) {
+    const it0 = find(iid); if (!it0 || looking.has(iid)) return;
+    const q = queryFor(it0);
+    if (!q) throw Object.assign(new Error("Add the brand or a title first."), { status: 409 });
+    looking.add(iid);
+    it0.soldComps = { ...(it0.soldComps || {}), state: "working", msg: "" }; put(it0);
+    try {
+      const r = await market.sold(q, { size: it0.size });
+      const it = find(iid); if (!it) return;
+      it.soldComps = { state: "done", source: "grailed", at: now().toISOString(), ...r }; put(it);
+    } catch (e) {
+      const it = find(iid); if (!it) return;
+      it.soldComps = { ...(it.soldComps || {}), state: "error", msg: e.message || "Couldn't reach Grailed's search." }; put(it);
+    } finally { looking.delete(iid); }
+  }
+  // a price cut, by you (the one-tap question) or by Autopilot; the live listings follow
+  function cutTo(it, price, by) {
+    const old = it.price, r = applyEdit(it, { price }, now().toISOString());
+    if (!r.ok) throw Object.assign(new Error(r.error), { status: 400 });
+    r.item.cutAsk = null;
+    logTo(r.item, `Price cut from ${fmt$(old)} to ${fmt$(price)}${by ? ` (${by})` : ""}`);
+    put(r.item);
+    syncPricesSoon(it.id, by === "Autopilot" ? 50 : priceWait);
+    return r.item;
+  }
 
   // ---------------------------------------------------------------- posting
   function publish(it, which) {
@@ -407,21 +558,24 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     // how each one went, for the site to show (posting, waiting for you, or what's needed)
     return { platforms: out, results: out.map((p) => ({ platform: p, state: it.platforms[p].state, need: it.platforms[p].need || "", msg: it.platforms[p].msg || "" })) };
   }
-  const FINAL = ["live", "needs", "error", "closed"];
+  const FINAL = ["live", "needs", "error", "closed", "repriced", "removed"];
+  const EDITS = ["reprice", "delist"]; // changes to your own live listing, by the helper
   function next() {
     if (running) return;
     const i = queue.findIndex((j) => !busy.has(j.platform));
     if (i < 0) return;
     const job = queue.splice(i, 1)[0];
     const it = find(job.itemId);
-    if (!it || (!["open", "stats"].includes(job.mode) && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
+    const ps = it?.platforms[job.platform];
+    if (!it || (job.mode === "reprice" && (it.status === "sold" || ps.state !== "live")) || (job.mode === "delist" && ps.state !== "delist")
+      || (!["open", "stats", "reprice", "delist"].includes(job.mode) && (it.status === "sold" || ps.state !== "queued"))) return next();
     running = job; busy.add(job.platform);
     const listing = listingFor(job.platform, it, { ref: st.settings.showRef !== false });
     const photos = postingPhotos(it, PLATFORM[job.platform].photos).map(postPhoto);
     fs.mkdirSync(JOBS, { recursive: true });
     const jf = path.join(JOBS, `${it.id}-${job.platform}.json`);
-    fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url, ...(job.mode === "stats" ? { headless: true } : {}) }));
-    if (job.mode !== "stats") set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
+    fs.writeFileSync(jf, JSON.stringify({ platform: job.platform, mode: job.mode, listing, photos, url: job.url, price: job.price, ...(job.mode === "stats" ? { headless: true } : EDITS.includes(job.mode) ? { background: true } : {}) }));
+    if (!["stats", ...EDITS].includes(job.mode)) set(it.id, job.platform, { state: job.mode === "open" ? it.platforms[job.platform].state : "posting", msg: job.mode === "open" ? "Opened on your computer." : "Opening the sell page…" });
     const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let buf = "", last = null, released = false;
     // the next post starts once this one has its answer, even if its window is still open (a security check to
@@ -429,14 +583,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const release = () => {
       if (released) return; released = true;
       if (running === job) running = null;
-      setTimeout(next, job.mode === "auto" ? 30_000 + Math.random() * 30_000 : 500); // auto: never faster than a person
+      setTimeout(next, job.mode === "auto" || EDITS.includes(job.mode) ? paceMs() : 500); // by itself: never faster than a person
     };
     child.stdout.on("data", (d) => {
       buf += d; let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
-        last = m; if (job.mode === "stats") onStats(job, m); else onStep(job, m);
+        last = m; if (job.mode === "stats") onStats(job, m); else if (EDITS.includes(job.mode)) onEdit(job, m); else onStep(job, m);
         if (FINAL.includes(m.state)) release();
       }
     });
@@ -446,6 +600,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     child.on("close", () => {
       fs.rmSync(jf, { force: true });
       if (job.mode === "stats") onStats(job, { state: last && FINAL.includes(last.state) ? "closed" : "error", msg: "The helper stopped." });
+      else if (EDITS.includes(job.mode) && (!last || !FINAL.includes(last.state))) onEdit(job, { state: "error", msg: "The helper stopped." });
       else if (job.mode !== "open" && (!last || !FINAL.includes(last.state))) onStep(job, { state: "error", msg: "The helper stopped." });
       busy.delete(job.platform);
       if (released) setTimeout(next, 500); else release();
@@ -478,7 +633,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       logTo(it, "Live on " + PLATFORM[job.platform].name);
       it.status = statusFromPlatforms(it);
     } else if (m.state === "review" || m.state === "posting") Object.assign(s, { state: m.state, msg: m.msg || "" });
-    else if (m.state === "needs") { Object.assign(s, { state: "needs", need: m.code || (/sign(ed)? in/i.test(m.msg || "") ? "signin" : "check"), msg: m.msg || "Needs you." }); notify(`${PLATFORM[job.platform].name} needs you`, `${it.title || it.serial}: ${s.msg}`, { tags: ["warning"], itemId: it.id }); }
+    else if (m.state === "needs") { Object.assign(s, { state: "needs", need: m.code || (/sign(ed)? in/i.test(m.msg || "") ? "signin" : "check"), msg: m.msg || "Needs you." }); if (s.need === "signin") lostSignIn(job.platform, m.msg); notify(`${PLATFORM[job.platform].name} needs you`, `${it.title || it.serial}: ${s.msg}`, { tags: ["warning"], itemId: it.id }); }
     else if (m.state === "closed") Object.assign(s, { state: "off", msg: "" });
     else if (m.state === "error") Object.assign(s, { state: "error", msg: m.code === "no-browser" ? "The posting browser couldn't start. Press Set up the posting browser in Settings, or post it yourself (copy & paste)." : m.msg || "It didn't work, for no reason the Closet could see. Press Try again." });
     s.at = now().toISOString();
@@ -493,6 +648,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     // a queued post for it is dropped
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id) queue.splice(i, 1);
     st.unmatched = st.unmatched.filter((u) => !(u.page && u.candidates?.includes(it.id))); // its "page says sold" notes are answered
+    planTakeDown(r.item);
     return put(r.item);
   }
   async function onSale(sale) {
@@ -507,8 +663,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     }
     if (m.item) {
       const it = sold(m.item, sale.where, sale.price, `found in the sale e-mail by its ${{ serial: "serial number", link: "listing link", title: "title" }[m.how] || m.how}`);
-      const down = PLATFORMS.filter((p) => it.platforms[p].state === "delist").map((p) => PLATFORM[p].name);
-      notify(`Sold on ${PLATFORM[sale.where]?.name || "a marketplace"}: ${it.title || it.serial}`, (sale.price ? `For $${sale.price}. ` : "") + (down.length ? `Take it down on ${down.join(" and ")}.` : "Ship it!"), { tags: ["moneybag"], itemId: it.id });
+      const del = PLATFORMS.filter((p) => it.platforms[p].state === "delist"), auto = del.filter((p) => it.platforms[p].downAt).map((p) => PLATFORM[p].name), you = del.filter((p) => !it.platforms[p].downAt).map((p) => PLATFORM[p].name);
+      notify(`Sold on ${PLATFORM[sale.where]?.name || "a marketplace"}: ${it.title || it.serial}`, (sale.price ? `For $${sale.price}. ` : "")
+        + (auto.length ? `It comes down on ${auto.join(" and ")} by itself in ${waitWords()}. ` : "") + (you.length ? `Take it down on ${you.join(" and ")}.` : "") + (del.length ? "" : "Ship it!"), { tags: ["moneybag"], itemId: it.id });
     } else {
       notify(`A sale e-mail needs you`, `The Closet couldn't tell which item sold on ${PLATFORM[sale.where]?.name || "a marketplace"}. Open the Closet to pick it.`, { tags: ["moneybag"] });
       st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, candidates: m.candidates || [] });
@@ -553,7 +710,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   async function handle(req, res, parts) {
     const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(obj)); };
-    const fail = (e) => send(e.status || 400, { ok: false, error: e.message });
+    const fail = (e) => send(e.status || 400, { ok: false, error: e.message, ...(e.need ? { need: e.need } : {}) });
     try {
       const [, , a, b, c, d, e2] = parts; // api closet a b c d
       if (req.method === "GET") {
@@ -607,7 +764,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
         if (body.auto && typeof body.auto === "object") {
           const a = { ...st.settings.auto }, b2 = body.auto;
-          for (const k of ["stats", "review"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          for (const k of ["stats", "review", "prices", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          if (b2.cuts !== undefined) { if (!["off", "ask", "auto"].includes(b2.cuts)) return send(400, { ok: false, error: "Price cuts: off, ask or auto." }); a.cuts = b2.cuts; }
+          if (b2.cutsPerDay !== undefined) { const n = Number(b2.cutsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Cuts a day: 0 to 10." }); a.cutsPerDay = n; }
           if (b2.reviewsPerDay !== undefined) { const n = Number(b2.reviewsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Reviews a day: 0 to 10." }); a.reviewsPerDay = n; }
           if (b2.notify !== undefined) {
             const v = String(b2.notify || "").trim();
@@ -636,7 +795,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           busy.delete(b);
           const at = now().toISOString(), name = PLATFORM[b].name;
           if (last?.code === "no-browser") { signins[b] = { state: "error", msg: "The posting browser is being set up first. Press Sign in again when it's ready.", at }; browser.install(); }
-          else if (last?.state === "signed-in") signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at };
+          else if (last?.state === "signed-in") { signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; resumeAfterSignIn(b); }
           else if (last?.state === "needs") signins[b] = { state: "needs", msg: `The ${name} sign-in didn't finish. Press Sign in and sign in before closing the window.`, at };
           else signins[b] = { state: "error", msg: `The ${name} window couldn't open${last?.msg ? ": " + String(last.msg).replace(/^The helper stopped: /, "").slice(0, 140) : "."}`, at };
           changed(); next();
@@ -664,6 +823,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         const r = applyEdit(it, body, now().toISOString());
         if (!r.ok) return send(400, r);
         if (r.changed.length) logTo(r.item, "Edited " + r.changed.join(", "));
+        if (r.changed.includes("price")) { r.item.cutAsk = null; if (r.item.status === "listed") syncPricesSoon(r.item.id); }
         return send(200, { ok: true, item: put(r.item) });
       }
       if (!c && req.method === "DELETE") {
@@ -690,15 +850,29 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (c === "stats" && d === "check" && req.method === "POST") return send(200, { ok: true, platforms: checkStats(it) });
       if (c === "review" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
-        if (!brain.ready() || !brain.review) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it can look at this listing." });
+        if (!brain.ready() || !brain.review) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it can look at this listing.", need: "ai" });
         review(it.id).catch(() => {});
         return send(202, { ok: true });
       }
       if (c === "fill" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
-        if (!brain.ready()) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it fills this in." });
+        if (!brain.ready()) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it fills this in.", need: "ai" });
         fill(it.id).catch(() => {});
         return send(202, { ok: true });
+      }
+      if (c === "comps" && req.method === "POST") { if (!queryFor(it)) return send(409, { ok: false, error: "Add the brand or a title first." }); lookComps(it.id).catch(() => {}); return send(202, { ok: true }); }
+      if (c === "cut" && req.method === "POST") {
+        if (body.dismiss) { if (it.cutAsk) it.cutAsk.dismissed = true; return send(200, { ok: true, item: put(it) }); }
+        if (it.status === "sold") return send(409, { ok: false, error: "This item is sold." });
+        return send(200, { ok: true, item: cutTo(it, body.price, "") });
+      }
+      if (c === "takedown" && PLATFORMS.includes(d) && req.method === "POST") {
+        const s = it.platforms[d];
+        if (s.state !== "delist") return send(409, { ok: false, error: "Nothing to take down there." });
+        if (st.settings.modes[d] === "kit" || !s.url || !canShowWindows() || !signedIn(d))
+          return send(409, { ok: false, error: !signedIn(d) && canShowWindows() ? `Sign in to ${PLATFORM[d].name} first.` : "Take it down yourself.", need: !signedIn(d) && canShowWindows() && st.settings.modes[d] !== "kit" ? "signin" : "" });
+        takeDownNow(it, d); put(it); next();
+        return send(200, { ok: true });
       }
       if (c === "publish" && req.method === "POST") { return send(200, { ok: true, ...publish(it, body.platforms) }); }
       if (c === "sold" && req.method === "POST") {
@@ -712,6 +886,12 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       }
       if (c === "platform" && PLATFORMS.includes(d) && req.method === "POST") {
         const s = it.platforms[d];
+        if (body.state === "live" && body.price !== undefined && s.state === "live") { // you changed the price there yourself
+          Object.assign(s, { price: Number(body.price), priceDue: null, msg: "", at: now().toISOString() });
+          for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id && queue[i].platform === d && queue[i].mode === "reprice") queue.splice(i, 1);
+          logTo(it, `Price on ${PLATFORM[d].name} is now ${fmt$(body.price)} (changed by you)`);
+          return send(200, { ok: true, item: put(it) });
+        }
         if (body.state === "live") {
           const url = normalizeListingUrl(body.url);
           if (url && !listingUrlOk(d, url)) return send(400, { ok: false, error: `That isn't a ${PLATFORM[d].name} listing link. Open your listing on ${PLATFORM[d].name}, copy the address, and paste it here.` });
@@ -736,10 +916,10 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
 
   return {
-    handle, view, flush,
+    handle, view, flush, push, // push: send the state again (a sign-in or key changed what the AI can do)
     start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => tick().catch(() => {}), tickMs); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
     checkMail() { return mail.check().catch(() => {}); },
-    stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); for (const t of fillTimers.values()) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
-    _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf, tick, notify },
+    stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); clearTimeout(downTimer); for (const t of [...fillTimers.values(), ...priceTimers.values()]) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
+    _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf, tick, notify, syncPrices, dueTakeDowns, lookComps },
   };
 }

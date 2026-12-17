@@ -94,14 +94,18 @@ export function insights(it, { now = Date.now(), items = [] } = {}) {
   const series = Object.fromEntries(Object.entries(it.stats || {}).filter(([p, l]) => PLATFORMS.includes(p) && l?.length).map(([p, l]) => [p, l.map((e) => ({ at: e.at, views: e.views ?? null, likes: e.likes ?? null, offers: e.offers ?? null }))]));
 
   // the price against what similar pieces did
-  const comps = (it.review?.comps?.length ? it.review.comps : it.estimate?.comps || []).filter((c) => Number(c.price) > 0);
-  const soldPrices = comps.filter((c) => c.sold).map((c) => Number(c.price)), askPrices = comps.filter((c) => !c.sold).map((c) => Number(c.price));
+  // real sold prices from Grailed's own search (server/comps.js) come first; the AI's comps fill in
+  const grailed = (it.soldComps?.items || []).map((c) => ({ title: c.title, price: c.price, platform: "Grailed", where: "Grailed", sold: true, url: c.url, at: c.soldAt, size: c.size, real: true }));
+  const aiComps = (it.review?.comps?.length ? it.review.comps : it.estimate?.comps || []);
+  const comps = [...grailed, ...aiComps].filter((c) => Number(c.price) > 0);
+  const useReal = grailed.length >= 3;
+  const soldPrices = comps.filter((c) => c.sold && (!useReal || c.real)).map((c) => Number(c.price)), askPrices = comps.filter((c) => !c.sold).map((c) => Number(c.price));
   const price = Number(it.price) > 0 ? Number(it.price) : null;
   const market = {
     // whole dollars: the tab says "sold for about $55", never "$54.5"
     soldMedian: whole(median(soldPrices) ?? (it.estimate?.mid || null)), askMedian: whole(median(askPrices)),
-    low: it.estimate?.low ?? (soldPrices.length ? Math.min(...soldPrices) : null), high: it.estimate?.high ?? (soldPrices.length ? Math.max(...soldPrices) : null),
-    soldCount: soldPrices.length, askCount: askPrices.length, from: it.review?.comps?.length ? "review" : it.estimate ? "estimate" : null,
+    low: !useReal && it.estimate?.low != null ? it.estimate.low : soldPrices.length ? Math.min(...soldPrices) : null, high: !useReal && it.estimate?.high != null ? it.estimate.high : soldPrices.length ? Math.max(...soldPrices) : null,
+    soldCount: soldPrices.length, askCount: askPrices.length, from: useReal ? "grailed" : it.review?.comps?.length ? "review" : it.estimate ? "estimate" : null,
   };
   const be = breakEven(it, live);
   const floor = Math.max(Number(it.floor) || 0, be || 0) || null;
@@ -301,6 +305,7 @@ export function reviewBrief(it, ins) {
     `Photos: ${(it.photos || []).length} (${(it.photos || []).filter((p) => roleOf(p) === "tag").length} of tags, ${(it.photos || []).filter((p) => roleOf(p) === "flaw").length} of wear)`,
     `Earlier price research: ${it.estimate ? `$${it.estimate.low}-$${it.estimate.high}, suggested $${it.estimate.mid}` : "(none)"}`,
     `Comparables found earlier: ${(it.estimate?.comps || []).map((c) => `${c.title} $${c.price} ${c.sold ? "sold" : "asking"} on ${c.where}`).join("; ") || "(none)"}`,
+    ...(it.soldComps?.items?.length ? [`Real Grailed sales for "${it.soldComps.query}" (median $${it.soldComps.median}): ${it.soldComps.items.slice(0, 10).map((c) => `${c.title}${c.size ? ` size ${c.size}` : ""} $${c.price}`).join("; ")}`] : []),
     `Automatic checks that failed: ${ins.checks.filter((c) => !c.ok).map((c) => c.title).join("; ") || "(none)"}`,
   ];
   return lines.join("\n");

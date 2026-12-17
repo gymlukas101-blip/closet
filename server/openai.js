@@ -237,7 +237,7 @@ export function createChatGPT({ read, update, fetchImpl = (...a) => globalThis.f
         update((x) => {
           if (!x.chatgpt || x.chatgpt.refresh !== c.refresh) return; // signed out or in again meanwhile
           Object.assign(x.chatgpt, who, { access: body.access_token, refresh: typeof body.refresh_token === "string" && body.refresh_token ? body.refresh_token : x.chatgpt.refresh,
-            scopes: scopesOf(body, x.chatgpt.scopes), expiresAt: Date.now() + Math.max(60, Number(body.expires_in) || 3600) * 1000 });
+            scopes: scopesOf(body, x.chatgpt.scopes), expiresAt: Date.now() + Math.max(60, Number(body.expires_in) || 3600) * 1000, refreshedAt: Date.now() });
           delete x.chatgpt.broken;
         });
         return body.access_token;
@@ -251,6 +251,16 @@ export function createChatGPT({ read, update, fetchImpl = (...a) => globalThis.f
     return refreshing;
   }
 
+  // keeps the sign-in alive while the Closet sits unused: a refresh token that isn't used for weeks can lapse, so
+  // the sign-in is refreshed once a week (as Codex does every 8 days). One at a time, like every refresh.
+  async function keepAlive(everyMs = 7 * 864e5) {
+    const c = connection();
+    if (!c || c.broken || !c.refresh) return false;
+    const last = c.refreshedAt || Date.parse(c.at) || 0;
+    if (Date.now() - last < everyMs) return false;
+    try { await token(true); log("kept the ChatGPT sign-in fresh"); return true; }
+    catch (e) { log("ChatGPT keep-alive: " + (e.message || e)); return false; }
+  }
   async function signOut() {
     closePending();
     const c = connection();
@@ -283,7 +293,7 @@ export function createChatGPT({ read, update, fetchImpl = (...a) => globalThis.f
     return list;
   }
 
-  return { start, token, signOut, status, listModels, api, _test: { verifyIdToken, closePending, pending: () => pending } };
+  return { start, token, keepAlive, signOut, status, listModels, api, _test: { verifyIdToken, closePending, pending: () => pending } };
 }
 
 // ======================================================================== models

@@ -2,7 +2,7 @@
 // Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
 import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
-import { LOGOS, DOMAINS, brandKey } from "./brands.js";
+import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -93,12 +93,21 @@ function announce(prev, next) {
     if (o.status !== "sold" && it.status === "sold") toast(`Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"} · ${it.title || it.serial}`, "ok", "💸");
     for (const p of PLATFORMS) if (o.platforms[p].state !== "live" && it.platforms[p].state === "live") toast(`Live on ${PLATFORM[p].name}`, "ok", "✓");
     if (o.ai?.state === "working" && it.ai?.state === "done") toast(`Filled in by ${it.ai.by || "AI"}`, "ok", "✦");
+    // the AI sign-in ended while it worked: the pop-up says so (once), and fills it in after signing in
+    if (o.ai?.state === "working" && it.ai?.state === "error" && it.ai.need === "ai") needSignIn("ai", "fill this in", () => fillNow(it.id));
+    if (o.review?.state === "working" && it.review?.state === "error" && it.review.need === "ai") needSignIn("ai", "look at this listing", () => askAI(it));
   }
   // a marketplace sign-in window closed: say how it went (the server read the helper's answer)
   for (const p of PLATFORMS) {
     const a = prev.info?.platforms?.[p]?.signin, b = next.info?.platforms?.[p]?.signin;
-    if (b && b.state !== "working" && (!a || a.at !== b.at || a.state === "working")) toast(b.msg, b.state === "signed-in" ? "ok" : "bad");
+    if (b && b.state !== "working" && (!a || a.at !== b.at || a.state === "working")) {
+      toast(b.msg, b.state === "signed-in" ? "ok" : "bad");
+      if (b.state === "signed-in") gateDone(p); else if (gate.kind === p) gate.waiting = false;
+    }
+    // a marketplace signed the Closet out (found while posting, reading or taking down): ask to sign in again, once
+    if (next.info?.platforms?.[p]?.signedOut && !prev.info?.platforms?.[p]?.signedOut && !gate.dlg?.open) needSignIn(p, "keep your listings up to date");
   }
+  if (gate.dlg?.open && gate.kind !== "ai") queueMicrotask(renderGateSoon);
   if (prev.info?.browser?.state === "installing" && next.info?.browser?.state === "ready") toast("The posting browser is ready", "ok", "✓");
   if (prev.info?.browser?.state === "installing" && next.info?.browser?.state === "failed") toast(next.info.browser.msg, "bad");
 }
@@ -170,6 +179,16 @@ function renderAlerts() {
   const first = firstRun(); if (first) out.push(first);
   const needs = S.items.filter((it) => matches(it, "", "needs"));
   if (needs.length) out.push(h("div", { class: "alert" }, h("span", { class: "dot" }), h("p", null, `${needs.length} item${needs.length === 1 ? " needs" : "s need"} your attention`, h("small", null, "A listing to post, check or take down.")), h("button", { class: "small-btn", onclick: () => setFilter("needs") }, "Show")));
+  // Autopilot's price-cut questions (Settings › Autopilot › Price cuts: Ask me)
+  for (const it of S.items.filter((i) => i.cutAsk && !i.cutAsk.dismissed && i.status === "listed" && Number(i.price) === Number(i.cutAsk.from)).slice(0, 3)) {
+    const c = it.cutAsk;
+    out.push(h("div", { class: "alert wide" }, h("span", { class: "dot" }), h("p", null, `Cut ${it.title || it.serial} to ${usd(c.price)}?`,
+      h("small", null, `${String(c.why || "").replace(/\.$/, "")}. ${c.pct}% less than ${usd(c.from)}. ${S.settings.auto?.prices !== false ? "Your live listings change with it." : ""}`)),
+      h("div", { class: "alert-act" },
+        h("button", { class: "small-btn fill", onclick: () => run(async () => { await api("POST", `/api/closet/items/${it.id}/cut`, { price: c.price }); toast(`Price is now ${usd(c.price)}`, "ok", "✓"); }) }, `Cut to ${usd(c.price)}`),
+        h("button", { class: "small-btn", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/cut`, { dismiss: true })) }, "Not now"),
+        h("button", { class: "small-btn", onclick: () => openItem(it.id, "insights") }, "Why"))));
+  }
   for (const u of S.unmatched || []) {
     const name = PLATFORM[u.where]?.name || "a marketplace";
     // the likely items first (the Closet's guesses, then items listed on that marketplace), then the rest
@@ -203,12 +222,12 @@ function firstRun() {
   const aiOk = !!S.info?.ai?.ready, has = S.items.length > 0;
   if (aiOk && has) return null;
   if (aiOk || has) { // one step left: a slim reminder
-    if (has) return h("div", { class: "alert" }, h("span", { class: "dot" }), h("p", null, "Connect ChatGPT", h("small", null, "Then new items get their title, brand, description and price by themselves.")), h("button", { class: "small-btn fill", onclick: openSettings }, "Open Settings"));
+    if (has) return h("div", { class: "alert" }, h("span", { class: "dot" }), h("p", null, "Sign in to ChatGPT or Claude", h("small", null, "Then new items get their title, brand, description and price by themselves.")), h("button", { class: "small-btn fill", onclick: () => needSignIn("ai") }, "Sign in"));
     return null; // ChatGPT is in: the empty closet below says "Add item"
   }
   return h("div", { class: "start" }, h("b", null, "Get started"),
     h("ol", null,
-      h("li", null, h("span", null, h("b", null, "Sign in with ChatGPT"), h("small", null, "So it can read the tags and write each listing. Once, in Settings.")), h("button", { class: "small-btn fill", onclick: openSettings }, "Open Settings")),
+      h("li", null, h("span", null, h("b", null, "Sign in to ChatGPT or Claude"), h("small", null, "So it can read the tags and write each listing. Once: it stays signed in.")), h("button", { class: "small-btn fill", onclick: () => needSignIn("ai") }, "Sign in")),
       h("li", null, h("span", null, h("b", null, "Add your first item"), h("small", null, touch ? "Tap Add item at the bottom and take or choose a photo." : "Click Add item at the bottom and choose photos of a piece.")), h("button", { class: "small-btn", onclick: () => addBtn.click() }, "Add item"))));
 }
 
@@ -289,8 +308,10 @@ async function addItem(files) {
     if (!S.items.some((x) => x.id === item.id)) S = { ...S, items: [item, ...S.items] };
     openItem(item.id);
     await upload(item.id, files.slice(0, 12));
-    // no AI connected: no fill and no error; the item says "Connect ChatGPT to fill this in" instead
-    if (S.settings.autoFill !== false && S.info?.ai?.ready) await api("POST", `/api/closet/items/${item.id}/fill`, {}).catch((e) => toast(e.message, "bad"));
+    // no AI connected: the sign-in pop-up opens once, and the item says "Sign in to ChatGPT or Claude to fill this in"
+    if (S.settings.autoFill !== false && S.info?.ai?.ready) await api("POST", `/api/closet/items/${item.id}/fill`, {}).catch((e) => e.data?.need === "ai" ? needSignIn("ai", "fill this in", () => fillNow(item.id)) : toast(e.message, "bad"));
+    // no AI yet: say so once, with the way to sign in (the item also says it, calmly)
+    else if (S.settings.autoFill !== false && !gate.askedAI) { gate.askedAI = true; needSignIn("ai", "fill this in", () => fillNow(item.id)); }
   } catch (e) { toast(e.message, "bad"); }
 }
 // drag photos onto the page (computer)
@@ -567,12 +588,12 @@ function renderAI(it, box) {
     box.replaceChildren(h("div", { class: "ai" }, h("span", { class: "orb" }), h("p", null, `${aiName(S.info?.ai?.provider)} is filling this in (about a minute)`, small)));
   } else if (!S.info?.ai?.ready && it.photos.length) {
     // no AI connected: a calm note with the way to fix it, never a red error
-    box.replaceChildren(h("div", { class: "ai done calm" }, h("p", null, "Connect ChatGPT to fill this in", h("small", null, "It reads the tags and writes the title, brand, description and a price. Or type them in yourself below.")), h("button", { class: "small-btn fill", onclick: openSettings }, "Open Settings")));
+    box.replaceChildren(h("div", { class: "ai done calm" }, h("p", null, "Sign in to ChatGPT or Claude to fill this in", h("small", null, "It reads the tags and writes the title, brand, description and a price. Or type them in yourself below.")), h("button", { class: "small-btn fill", onclick: () => needSignIn("ai", "fill this in", () => fillNow(it.id)) }, "Sign in")));
   } else if (a.state === "error") box.replaceChildren(h("div", { class: "ai err" }, h("p", null, "Couldn't fill this in", h("small", null, a.msg)), h("button", { class: "small-btn", onclick: () => fillNow(it.id) }, "Fill in again")));
   else if (a.state === "done") box.replaceChildren(h("div", { class: "ai done" }, h("span", { class: "orb", style: "background:linear-gradient(135deg,var(--purple),var(--blue))" }, "✦"), h("p", null, `Filled in by ${a.by || "AI"} ${ago(a.at)}`, a.notes ? h("small", null, a.notes) : null), h("button", { class: "small-btn", title: "Fill in again (what you typed yourself stays)", onclick: () => fillNow(it.id) }, "Fill in again")));
   else box.replaceChildren(it.photos.length ? h("div", { class: "ai done" }, h("p", null, `Fill in with ${aiName(S.info.ai.provider)}`, h("small", null, "Title, brand, origin, description and a researched price.")), h("button", { class: "small-btn fill", onclick: () => fillNow(it.id) }, "Fill in")) : h("div"));
 }
-const fillNow = (id) => run(() => api("POST", `/api/closet/items/${id}/fill`, {}));
+const fillNow = (id) => runSigned(() => api("POST", `/api/closet/items/${id}/fill`, {}), "fill this in", () => fillNow(id));
 
 // fields: built once, values patched in place so typing is never interrupted
 const F = [
@@ -679,8 +700,8 @@ function renderPrice(it, box) {
 const MODE_LABEL = { assist: "Fills it in, you press Post", auto: "Posts for me", kit: "Post it yourself (copy & paste)" };
 function renderPlats(it, box, actions) {
   const info = S.info.platforms || {}, ready = readyCheck(it), sold = it.status === "sold";
-  const postOne = (p) => run(async () => { const r = await api("POST", `/api/closet/items/${it.id}/publish`, { platforms: [p] }); showResults(it, r.results); });
-  const signIn = (p) => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); });
+  const postOne = (p) => run(async () => { const r = await api("POST", `/api/closet/items/${it.id}/publish`, { platforms: [p] }); showResults(it, r.results); askSignIns(it, r.results, postOne); });
+  const signIn = (p) => needSignIn(p, `post it on ${PLATFORM[p].name}`, () => postOne(p));
   box.replaceChildren(h("div", { class: "group" }, PLATFORMS.map((p) => {
     const s = it.platforms[p], mode = info[p]?.mode || "assist", name = PLATFORM[p].name;
     const btns = [];
@@ -693,13 +714,19 @@ function renderPlats(it, box, actions) {
     }
     if (!sold && s.state === "review" && mode === "kit") btns.push(h("button", { class: "small-btn fill", onclick: () => openKit(it.id, p) }, "Post it yourself"));
     if (s.state === "live" && s.url) btns.push(h("a", { class: "small-btn", href: s.url, target: "_blank", rel: "noreferrer" }, "View"));
-    if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: (e) => {
-        // on the Closet's computer: open it in the signed-in marketplace window; if that can't, the link opens here
+    if (s.state === "live" && s.priceDue != null && !/^Changing the price/.test(s.msg || "")) btns.push(h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", price: s.priceDue })) }, "Done"));
+    if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: async (e) => {
+        // on the Closet's computer: the helper deletes it (Depop, Grailed); else it opens in the signed-in window; if
+        // that can't, the link opens here
         if (!S.info.windows || s.openFailed) return;
         e.preventDefault();
+        if (mode !== "kit" && !/Press Take down to open/.test(s.msg || "")) {
+          try { await api("POST", `/api/closet/items/${it.id}/takedown/${p}`, {}); return toast(`Taking it down on ${name}…`, "ok", "↓"); }
+          catch (err) { if (err.data?.need === "signin") return needSignIn(p, `take it down on ${name}`, () => run(async () => { await api("POST", `/api/closet/items/${it.id}/takedown/${p}`, {}); toast(`Taking it down on ${name}…`, "ok", "↓"); })); }
+        }
         api("POST", `/api/closet/items/${it.id}/open/${p}`, {}).then(() => toast(`Opening your ${name} listing on this computer…`, "ok", "↗"))
           .catch((err) => { toast(`${err.message} Opening the listing here instead.`, "bad"); window.open(s.url, "_blank", "noreferrer"); });
-      } }, "Take down") : null,
+      } }, s.downAt ? "Take down now" : "Take down") : null,
       h("button", { class: "small-btn", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "removed" })) }, "It's down"));
     const msg = s.msg || (s.state === "live" ? `Listed ${ago(s.at)}` : s.state === "off" ? (sold ? "Not posted here" : MODE_LABEL[mode]) : s.state === "delist" ? "Take it down there, then press It's down" : "");
     // Depop and Grailed can always be done by hand too (copy & paste), e.g. when posting from the computer can't
@@ -741,6 +768,7 @@ async function publishAll(it) {
   await run(async () => {
     const r = await api("POST", `/api/closet/items/${it.id}/publish`, {});
     showResults(it, r.results);
+    askSignIns(it, r.results, (p) => run(async () => { const r2 = await api("POST", `/api/closet/items/${it.id}/publish`, { platforms: [p] }); showResults(it, r2.results); }));
   });
 }
 function soldSheet(it) {
@@ -807,7 +835,7 @@ async function setTitle(it, title) {
   const ok = await run(async () => { await api("PATCH", `/api/closet/items/${it.id}`, { title }); return true; });
   if (ok) toast("New title saved", "ok", "✓", { label: "Undo", fn: () => run(() => api("PATCH", `/api/closet/items/${it.id}`, { title: old })) });
 }
-const askAI = (it) => run(() => api("POST", `/api/closet/items/${it.id}/review`, {}));
+const askAI = (it) => runSigned(() => api("POST", `/api/closet/items/${it.id}/review`, {}), "look at this listing", () => askAI(it));
 
 function buildInsights(box) {
   const sec = (title) => { const card = h("div", { class: "ins-card" }); return { el: h("section", { class: "ins-sec" }, h("p", { class: "group-t" }, title), card), card }; };
@@ -889,14 +917,26 @@ function insPrice(it, ins, box) {
   const m = ins.market, sold = it.status === "sold";
   if (!ins.comps.length && !m.soldMedian) {
     fill(box, h("p", { class: "ins-empty" }, sold ? "No price research was done for this one." : "No price research yet. Fill in with AI to research what similar pieces sold for."),
-      sold ? null : h("button", { class: "small-btn", onclick: () => goDetails(built.parts.ai) }, "Go to Fill in"));
+      sold ? null : h("button", { class: "small-btn", onclick: () => goDetails(built.parts.ai) }, "Go to Fill in"), sold ? null : compsRow(it));
     return;
   }
   const kids = [stripChart(it, ins, cardW(box))];
-  if (m.soldMedian) kids.push(h("p", { class: "ins-line" }, "Similar pieces sold for about ", h("b", null, usd(m.soldMedian)), m.soldCount ? ` (${m.soldCount} found)` : " (the AI's estimate)"));
+  if (m.soldMedian) kids.push(h("p", { class: "ins-line" }, "Similar pieces sold for about ", h("b", null, usd(m.soldMedian)), m.from === "grailed" ? ` (${m.soldCount} real sales on Grailed)` : m.soldCount ? ` (${m.soldCount} found)` : " (the AI's estimate)"));
+  if (!sold) kids.push(compsRow(it));
   if (m.askMedian) kids.push(h("p", { class: "ins-line" }, "Ones still for sale ask about ", h("b", null, usd(m.askMedian)), ` (${m.askCount} found)`));
   if (ins.price && !sold) kids.push(h("p", { class: "ins-sub" }, `At ${usd(ins.price)} you'd get`), h("div", { class: "nets" }, PLATFORMS.map((p) => h("div", { class: "net", title: FEES[p].note }, h("small", null, `on ${PLATFORM[p].name}`), h("b", null, usd(ins.nets[p], 2))))));
   fill(box, ...kids);
+}
+// real sales on Grailed (server/comps.js): when they were looked up, the list, and Look again
+function compsRow(it) {
+  const c = it.soldComps || {}, working = c.state === "working";
+  const say = working ? "Looking up what sold on Grailed…" : c.state === "error" ? c.msg : c.at ? `Grailed sales for “${c.query}”, ${ago(c.at)}` : "See what similar pieces really sold for on Grailed.";
+  const list = c.items?.length ? h("details", { class: "more" }, h("summary", null, `${c.items.length} sold on Grailed`),
+    h("ul", { class: "comps" }, c.items.map((x) => h("li", null, h("span", { class: "s", style: "flex:none" }, "Sold"),
+      x.url ? h("a", { href: x.url, target: "_blank", rel: "noreferrer", style: "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:inherit" }, x.title) : h("span", { style: "flex:1;min-width:0" }, x.title),
+      x.size ? h("em", null, x.size) : null, h("b", null, usd(x.price)))))) : null;
+  return h("div", null, h("div", { class: "read-row" }, working ? h("span", { class: "spin" }) : null, h("span", { class: "read-msg" + (c.state === "error" ? " bad" : "") }, say),
+    h("button", { class: "small-btn", disabled: working, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/comps`, {})) }, working ? "Looking…" : c.at ? "Look again" : "Look it up")), list);
 }
 function stripChart(it, ins, W) {
   const m = ins.market, s = ins.suggestion, sold = it.status === "sold";
@@ -1052,8 +1092,8 @@ function insChecks(it, ins, box) {
 const IMPACT = { high: "Big difference", medium: "Some difference", low: "Small difference" };
 function insAI(it, box) {
   const r = it.review || {}, ready = !!S.info?.ai?.ready, name = ready ? aiName(S.info?.ai?.provider) : "AI";
-  const ask = (label) => h("button", { class: "small-btn fill", disabled: !ready, onclick: () => askAI(it) }, label);
-  const signIn = ready ? null : h("div", { class: "row-btns" }, h("small", null, "Sign in with ChatGPT in Settings first."), h("button", { class: "small-btn", onclick: openSettings }, "Open Settings"));
+  const ask = (label) => h("button", { class: "small-btn fill", onclick: () => askAI(it) }, label);
+  const signIn = ready ? null : h("div", { class: "row-btns" }, h("small", null, "Sign in to ChatGPT or Claude first."), h("button", { class: "small-btn", onclick: () => needSignIn("ai", "look at this listing", () => askAI(it)) }, "Sign in"));
   if (r.state === "working") return fill(box, h("div", { class: "ai ins-ai" }, h("span", { class: "orb" }), h("p", null, `${name} is looking at the listing and similar sales: about a minute.`, h("small", null, "You can close this. It carries on, and the answer shows up here."))));
   if (r.state === "error") return fill(box, h("p", { class: "ins-line bad" }, r.msg || "That didn't work."), h("div", { class: "row-btns" }, ask("Try again")), signIn);
   if (r.state !== "done") return fill(box, h("p", { class: "ins-line" }, `${name} looks at your photos, words, price and numbers, searches for similar sales, and says what to change. About a minute.`), h("div", { class: "row-btns" }, ask(`Ask ${name}`)), signIn);
@@ -1170,20 +1210,123 @@ async function signInChatGPT() {
   catch (e) { try { win?.close(); } catch {} toast(e.message, "bad"); return; }
   if (win && !win.closed) win.location.href = r.url; else window.open(r.url, "_blank", "noopener");
   signin = { win, until: Date.now() + 10 * 60000 };
-  renderSettingsSoon();
+  renderSettingsSoon(); renderGateSoon();
   const tick = async () => {
     if (!signin) return;
     await loadConnect();
     const c = connect.chatgpt || {};
-    if (c.connected && c.plan) { stopSignin(); toast(`Signed in to ChatGPT${c.email ? " as " + c.email : ""}`, "ok", "✓"); return; }
+    if (c.connected && c.plan) { stopSignin(); toast(`Signed in to ChatGPT${c.email ? " as " + c.email : ""}`, "ok", "✓"); gateDone("ai"); return; }
     if ((!c.pending && c.error) || Date.now() > signin.until) { const msg = c.error || "The sign-in timed out. Try again."; stopSignin(); toast(msg, "bad"); return; }
     if (!c.pending && !c.error && !c.connected) { stopSignin(); return; } // cancelled from another tab
     signin.timer = setTimeout(tick, 1500);
   };
   signin.timer = setTimeout(tick, 1500);
 }
-function stopSignin() { if (!signin) return; clearTimeout(signin.timer); try { if (signin.win && !signin.win.closed) signin.win.close(); } catch {} signin = null; renderSettingsSoon(); }
+function stopSignin() { if (!signin) return; clearTimeout(signin.timer); try { if (signin.win && !signin.win.closed) signin.win.close(); } catch {} signin = null; renderSettingsSoon(); renderGateSoon(); }
 const renderSettingsSoon = () => { if (ui.sheet === "settings") renderSettings(); };
+
+// ------------------------------------------------------------------ "you aren't signed in yet" pop-up
+// Opens when something needs a sign-in that's missing or has ended: an AI (ChatGPT or Claude) or a marketplace. It
+// says so plainly, signs in right there, and then does what was asked (retry). Sign-ins last: ChatGPT's is refreshed
+// by the Closet itself, a Claude key stays until it's removed, and each marketplace window keeps its own cookies.
+const gate = { dlg: null, kind: null, why: "", retry: null, claude: false, waiting: false, askedAI: false };
+function aiMark(k, cls = "ai-mark") {
+  const L = AI_LOGOS[k], svg = document.createElementNS(SVGNS, "svg"), path = document.createElementNS(SVGNS, "path");
+  svg.setAttribute("viewBox", L.box); svg.setAttribute("class", cls); svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", L.path); path.setAttribute("fill", k === "openai" ? "currentColor" : "#" + L.hex);
+  if (k === "openai") path.setAttribute("fill-rule", "evenodd");
+  svg.append(path); return svg;
+}
+function needSignIn(kind, why = "", retry = null, opts = {}) {
+  if (!gate.dlg) {
+    gate.dlg = h("dialog", { class: "gate", "aria-labelledby": "gate-t", onclose: () => Object.assign(gate, { kind: null, retry: null, waiting: false, claude: false }),
+      onclick: (e) => { if (e.target === gate.dlg) closeGate(); } }); // a tap outside the card closes it
+    document.body.append(gate.dlg);
+  }
+  const same = gate.kind === kind && gate.dlg.open;
+  Object.assign(gate, { kind, why: why || (same ? gate.why : ""), retry: retry || (same ? gate.retry : null), claude: !!opts.claude || (same && gate.claude), waiting: same && gate.waiting });
+  renderGate();
+  if (!gate.dlg.open) { try { gate.dlg.showModal(); } catch { gate.dlg.setAttribute("open", ""); } }
+}
+function closeGate() { if (gate.dlg?.open) gate.dlg.close(); }
+// signed in: close, say so, and do what was asked
+function gateDone(kind) {
+  if (gate.kind !== kind || !gate.dlg?.open) return;
+  const retry = gate.retry; gate.retry = null; closeGate();
+  if (retry) setTimeout(retry, 400);
+}
+const renderGateSoon = () => { if (gate.dlg?.open) renderGate(); };
+function renderGate() {
+  if (!gate.dlg) return;
+  gate.dlg.replaceChildren(h("div", { class: "gate-card" }, ...(gate.kind === "ai" ? gateAI() : gateMarket(gate.kind))));
+}
+const gateWhy = (fallback) => gate.why ? `To ${gate.why}, ` : fallback;
+function gateAI() {
+  const c = connect.chatgpt || {}, onComputer = phone?.here === "computer", ended = !!(c.broken || (c.connected && !c.plan));
+  const out = [h("div", { class: "gate-logos" }, h("span", { class: "gl oa" }, aiMark("openai")), h("span", { class: "gl cl" }, aiMark("claude"))),
+    h("h2", { id: "gate-t" }, ended ? "Your ChatGPT sign-in has ended" : "You aren't signed in to an AI yet"),
+    h("p", { class: "gate-p" }, ended ? `${gateWhy("")}sign in to ChatGPT again, or connect Claude. You stay signed in after that.`
+      : `${gateWhy("")}the Closet needs ChatGPT or Claude. Sign in once and it stays signed in.`.replace(/^t/, "T"))];
+  out.push(signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"),
+      h("button", { class: "txt-btn", onclick: () => signin.win?.focus?.() }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
+    : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"));
+  out.push(h("small", { class: "siwc-foot" }, onComputer ? "Uses your ChatGPT Plus or Pro plan. No extra bill." : "ChatGPT signs in on the computer the Closet runs on. On this phone, connect Claude instead."));
+  out.push(h("div", { class: "gate-or" }, h("span", null, "or")));
+  out.push(h("button", { class: "siwc claude", "aria-expanded": String(gate.claude), onclick: () => { gate.claude = !gate.claude; renderGate(); if (gate.claude) gate.dlg.querySelector(".ck-in")?.focus(); } },
+    aiMark("claude", "siwc-mark"), connect.claude ? "Claude is connected" : "Connect Claude"));
+  if (gate.claude) out.push(claudeSteps());
+  out.push(h("button", { class: "txt-btn gate-x", onclick: closeGate }, "Not now"));
+  return out;
+}
+// Claude: Anthropic doesn't let other apps sign in with a Claude.ai plan, so the allowed way is a Claude Console key,
+// made in a minute and kept until it's removed (checked with Anthropic before it's saved)
+function claudeSteps() {
+  const err = h("small", { class: "siwc-err", hidden: true });
+  const input = h("input", { class: "ck-in", type: "password", placeholder: "Paste the key: sk-ant-…", autocomplete: "off", spellcheck: "false", "aria-label": "Claude API key",
+    onkeydown: (e) => { if (e.key === "Enter") save(); } });
+  const btn = h("button", { class: "small-btn fill", onclick: () => save() }, "Connect");
+  async function save() {
+    const v = input.value.trim(); if (!v) return input.focus();
+    btn.disabled = true; btn.textContent = "Checking…"; err.hidden = true;
+    try { const r = await api("POST", "/api/settings/claude", { value: v }); input.value = ""; toast(r.msg, "ok", "✓"); await loadConnect(); gateDone("ai"); }
+    catch (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; btn.textContent = "Connect"; }
+  }
+  return h("div", { class: "ck-steps" },
+    h("ol", null,
+      h("li", null, h("a", { href: "https://platform.claude.com/keys/api-keys", target: "_blank", rel: "noopener noreferrer" }, "Open the Claude Console ↗"), " and sign in (Google works)."),
+      h("li", null, "Press ", h("b", null, "Create key"), ", name it Closet, and copy it."),
+      h("li", null, "Paste it here:")),
+    h("div", { class: "ck-row" }, input, btn), err,
+    h("small", { class: "ck-foot" }, "Anthropic bills the key a few cents an item. On Claude Max or Ultra? Your plan may include monthly API credits: claude.ai › Settings › Billing. Why not your Claude.ai sign-in? Anthropic allows that only in its own apps, so a key is the allowed way."));
+}
+function gateMarket(p) {
+  const name = PLATFORM[p].name, pi = S.info?.platforms?.[p] || {}, si = pi.signin, working = si?.state === "working" || gate.waiting, out = pi.signedOut;
+  const kids = [h("div", { class: "gate-logos" }, platMark(p, "plogo gate-pl")),
+    h("h2", { id: "gate-t" }, out ? `${name} signed you out` : `You aren't signed in to ${name} yet`),
+    h("p", { class: "gate-p" }, `${gateWhy("")}the Closet uses its own ${name} window, signed in to your account. Sign in once there: it stays signed in for as long as ${name} allows.`.replace(/^t/, "T")),
+    p === "vinted" ? h("p", { class: "gate-p sm" }, "You still post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read your listings' views and likes.") : null,
+    h("p", { class: "gate-p sm" }, `If ${name} asks, tick “Remember me”. Your password goes only to ${name}.`)];
+  if (!S.info?.windows) kids.push(h("p", { class: "gate-p warn" }, "The window opens on the computer the Closet runs on, so sign in from there."));
+  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Finish signing in in the ${name} window on your computer, then close it.`))
+    : h("button", { class: "siwc plat", style: `--c:${PLATFORM[p].color}`, disabled: !S.info?.windows, onclick: () => run(async () => {
+        gate.waiting = true; renderGate();
+        try { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }
+        catch (e) { gate.waiting = false; renderGate(); throw e; }
+      }) }, `Sign in to ${name}`));
+  if (si && !working && si.state !== "signed-in" && si.msg) kids.push(h("small", { class: "siwc-err" }, si.msg));
+  kids.push(h("button", { class: "txt-btn gate-x", onclick: closeGate }, "Not now"));
+  return kids;
+}
+// after Post: the first marketplace that needs a sign-in opens the pop-up (then it posts there)
+function askSignIns(it, results, postOne) {
+  const p = (results || []).find((r) => r.need === "signin")?.platform;
+  if (p) needSignIn(p, `post it on ${PLATFORM[p].name}`, () => postOne(p));
+}
+// run(fn), but a missing AI sign-in opens the pop-up instead of a red toast
+async function runSigned(fn, why, retry) {
+  try { return await fn(); }
+  catch (e) { if (e.data?.need === "ai") return needSignIn("ai", why, retry); toast(e.message, "bad"); }
+}
 let modelList = null;
 function aiGroup() {
   const I = S.info || {}, c = connect.chatgpt || {}, onComputer = phone?.here === "computer";
@@ -1204,9 +1347,11 @@ function aiGroup() {
     out.push(h("div", { class: "group siwc-card" },
       h("div", { class: "siwc-top" }, h("b", null, "Let ChatGPT fill in your listings"), h("small", null, "It reads the tags, writes the title and description, and looks up what similar pieces sold for. It uses your ChatGPT Plus or Pro plan, with no API key and no extra bill.")),
       signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
-        : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, "Sign in with ChatGPT"),
+        : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"),
       h("small", { class: "siwc-foot" }, onComputer ? "Next, OpenAI's window lets you continue with Google, Apple, Microsoft or your e-mail." : "Do this once on the computer the Closet runs on. Your phone uses it after that."),
-      c.error || c.broken ? h("small", { class: "siwc-err" }, c.error || "The ChatGPT sign-in has ended. Sign in again.") : null));
+      c.error || c.broken ? h("small", { class: "siwc-err" }, c.error || "The ChatGPT sign-in has ended. Sign in again.") : null,
+      h("div", { class: "gate-or" }, h("span", null, "or")),
+      h("button", { class: "siwc claude", onclick: () => needSignIn("ai", "", null, { claude: true }) }, aiMark("claude", "siwc-mark"), connect.claude ? "Claude is connected" : "Connect Claude")));
   }
   // other ways in
   const ok = h("input", { type: "password", placeholder: connect.openai ? "OpenAI key saved" : "sk-…", autocomplete: "off", "aria-label": "OpenAI API key" });
@@ -1227,6 +1372,7 @@ function openSettings() { go("#settings"); body.replaceChildren(); showSheet("se
 $("#open-settings").onclick = () => openSettings();
 const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
 // the phone link: only on the computer the Closet runs on (a phone just sees that it's in)
+const CUT_MAX_UI = 20; // server/closet.js CUT_MAX
 // Autopilot: what the Closet does by itself while it runs (server/closet.js tick()), and messages to your phone (ntfy)
 function autopilotGroup() {
   const a = S.settings.auto || {}, I = S.info || {}, ai = aiName(I.ai?.provider), ran = I.auto?.statsAt;
@@ -1243,7 +1389,16 @@ function autopilotGroup() {
       sw("Fill in new items by themselves", `${ai} writes the title, description and price a few seconds after the photos, and again after a new tag or wear photo (until it's listed).`, "autoFill", S.settings.autoFill !== false),
       sw("Read views and likes every day", I.windows ? `Opens each live listing once a day, without a window, saves its numbers, and tells you if a listing page says sold.${ran ? " Last read " + new Date(ran).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) + "." : ""}` : "Needs the Closet running on a computer. Here, type the numbers in on each item's Insights.", "stats", a.stats !== false && I.windows, !I.windows),
       sw(`${ai} looks at slow listings`, `After two weeks without a sale, ${ai} looks at the photos, price and numbers and says what to change. Each item at most once a week.${I.auto?.reviewsToday ? ` ${I.auto.reviewsToday} today.` : ""}`, "review", a.review !== false),
-      h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Looks at most"), per)),
+      h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Looks at most"), per),
+      sw("Look up what really sold on Grailed", "After the AI fills an item in, and weekly while it's for sale: real Grailed sales of the same brand and kind, read without signing in. Insights uses them first.", "comps", a.comps !== false),
+      h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, "Price cuts", h("small", { style: "display:block;color:var(--label2);font-size:13px" },
+        a.cuts === "auto" ? `Makes the cut Insights suggests by itself: after a week listed and a week since the last change, at most ${CUT_MAX_UI}% at once, never under your lowest price. You get a message each time.` : a.cuts === "off" ? "Insights still suggests cuts; nothing is asked or changed." : "When Insights suggests a cut, the home screen (and your phone) asks: one tap to cut.")),
+        h("select", { "aria-label": "Price cuts", onchange: (e) => run(() => api("POST", "/api/closet/settings", { auto: { cuts: e.target.value } })) },
+          ...[["ask", "Ask me"], ["auto", "By itself"], ["off", "Off"]].map(([v, l]) => h("option", { value: v, selected: (a.cuts || "ask") === v }, l)))),
+      a.cuts === "auto" ? h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Cuts at most"), h("select", { "aria-label": "Cuts a day", onchange: (e) => run(() => api("POST", "/api/closet/settings", { auto: { cutsPerDay: Number(e.target.value) } })) },
+        ...[1, 2, 3, 5, 10].map((n) => h("option", { value: n, selected: n === (a.cutsPerDay ?? 3) }, `${n} a day`)))) : null,
+      sw("Change prices on live listings too", I.windows ? "When the price changes here, the Closet changes it on Depop and Grailed in a small window. Vinted: it tells you the price to type there." : "Needs the Closet running on a computer. Here, it tells you the new price to type on each marketplace.", "prices", a.prices !== false && I.windows, !I.windows),
+      sw("Take sold items down everywhere else", I.windows ? "When something sells, it comes down on Depop and Grailed by itself 10 minutes later (time to undo a mistaken sale). Vinted you take down yourself." : "Needs the Closet running on a computer.", "takeDown", a.takeDown !== false && I.windows, !I.windows)),
     h("p", { class: "group-t" }, "Messages on your phone"),
     h("div", { class: "group" },
       h("div", { class: "cell edit" }, h("label", null, "ntfy topic"), topic),
@@ -1304,12 +1459,12 @@ function renderSettings() {
       const pi = I.platforms?.[p] || {};
       const modes = (pi.modes || []).length < 2 ? null : h("div", { class: "seg-mini" }, (pi.modes || []).map((md) => h("button", { "aria-pressed": String(md === pi.mode), onclick: () => { if (md === "auto" && !confirm(`With “Posts for me”, the Closet presses Post on ${PLATFORM[p].name} for you. Marketplaces' rules discourage automated posting, and a flagged account can be limited. Turn it on?`)) return; run(() => api("POST", "/api/closet/settings", { modes: { [p]: md } })); } }, MODE_LABEL[md])));
       const si = pi.signin, working = si?.state === "working";
-      const status = p === "vinted" ? "Vinted's rules ban listing apps: you post it yourself (copy & paste)"
-        : working ? si.msg : si && si.state !== "signed-in" && !pi.signedIn ? si.msg : pi.signedIn ? "Signed in on this computer" : "Not signed in yet";
+      const status = working ? si.msg : si && si.state !== "signed-in" && !pi.signedIn ? si.msg : pi.signedIn ? "Signed in on this computer" : pi.signedOut ? `${PLATFORM[p].name} signed you out: sign in again` : "Not signed in yet";
       return h("div", { class: "plat set" }, platMark(p),
         h("div", { class: "pm" }, h("b", null, PLATFORM[p].name), h("small", { class: "wrap" + (si && si.state !== "signed-in" && si.state !== "working" && !pi.signedIn ? " bad" : "") }, status),
-          p !== "vinted" && !I.windows ? h("small", { class: "wrap" }, "Sign in on the computer the Closet runs on (it opens a window there).") : null),
-        p !== "vinted" ? h("button", { class: "small-btn", disabled: !I.windows || working, onclick: () => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }) }, working ? "Waiting…" : pi.signedIn ? "Sign in again" : "Sign in") : null, modes);
+          p === "vinted" ? h("small", { class: "wrap" }, "You post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read views and likes.") : null,
+          !I.windows ? h("small", { class: "wrap" }, "Sign in on the computer the Closet runs on (it opens a window there).") : null),
+        h("button", { class: "small-btn" + (pi.signedOut ? " fill" : ""), disabled: !I.windows || working, onclick: () => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }) }, working ? "Waiting…" : pi.signedIn ? "Sign in again" : "Sign in"), modes);
     })),
     ...(I.browser?.state === "installing" || I.browser?.state === "failed" ? [h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell", style: "padding-top:10px;padding-bottom:10px" },
       I.browser.state === "installing" ? h("span", { class: "spin" }) : dot("bad"), h("span", { style: "flex:1" }, I.browser.msg),

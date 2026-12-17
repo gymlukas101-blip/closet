@@ -31,9 +31,12 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 fs.mkdirSync(STATE, { recursive: true });
 let closet = null;
 let chatgpt = null;
-const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); }, chatgpt: { start: (...a) => chatgpt.start(...a), signOut: (...a) => chatgpt.signOut(...a), status: () => chatgpt.status(), listModels: () => chatgpt.listModels() } });
-chatgpt = createChatGPT({ read: settings.read, update: settings.update, log: (m) => console.log("[closet]", m) });
+const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); closet?.push(); }, chatgpt: { start: (...a) => chatgpt.start(...a), signOut: (...a) => chatgpt.signOut(...a), status: () => chatgpt.status(), listModels: () => chatgpt.listModels() } });
+chatgpt = createChatGPT({ read: settings.read, update: (fn) => { const r = settings.update(fn); setTimeout(() => closet?.push(), 0); return r; }, log: (m) => console.log("[closet]", m) });
 closet = createCloset({ ROOT, readCfg: settings.read, chatgpt });
+// the ChatGPT sign-in stays fresh while the Closet runs unused (checked every 6 hours, refreshed once a week)
+setTimeout(() => chatgpt.keepAlive(), 60_000).unref();
+setInterval(() => chatgpt.keepAlive(), 6 * 3600_000).unref();
 const logos = createLogos({ dir: path.join(STATE, "logos") });
 
 // this computer's Wi-Fi / LAN address, for the phone link: virtual adapters (VirtualBox, VMware, Hyper-V, WSL, Docker,

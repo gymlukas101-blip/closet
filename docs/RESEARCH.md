@@ -375,3 +375,28 @@ next, is in docs/AUTONOMY.md.
   - sends ntfy phone messages.
 - server/mcp.js: the Closet as an MCP server, with 12 tools.
 - docs/AUTONOMY.md: what's automatic, what's left and why, and the ranked next steps.
+
+## Signing in to Claude and ChatGPT, and staying signed in (checked 2026-12-17)
+
+- **No Claude.ai plan sign-in for other apps.** Anthropic's terms don't let third-party apps offer sign-in with a
+  Claude.ai plan (Free, Pro, Max), or use Claude Code's sign-in.
+  - Source: https://code.claude.com/docs/en/legal-and-compliance
+- **"Sign in with Claude"** (beta, December 2026) is identity only (OpenID Connect at auth.claude.com). It tells an app
+  who the person is; it can't bill their plan for model use. Its button guide gives the Claude mark (#D97757) and says
+  not to alter it. The Closet's button says "Connect Claude" because it takes a key, not that sign-in.
+  - Source: https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons
+- **So the Closet takes a Claude Console key.** The pop-up opens https://platform.claude.com/keys/api-keys (checked:
+  it answers; the old address /settings/keys redirects there), checks the key with GET /v1/models (free), and keeps
+  it until it's removed. `ant auth login` on the Closet's computer also works, because the Anthropic SDK reads its
+  profile. Claude Max and Ultra plans reportedly include monthly API credits that can be claimed in claude.ai ›
+  Settings › Billing (via search; not confirmed on a real account).
+- **ChatGPT sign-ins:** access tokens last about an hour; refresh tokens are single-use (each refresh gives a new one).
+  Codex refreshes about every 8 days even when idle. The Closet refreshes before a token runs out, one refresh at a
+  time, and at least once a week while unused. Unconfirmed: OpenAI's newer sign-in for open-source local apps
+  (client `dynamic_agent_client`) says refresh tokens last 30 days.
+- **Marketplace sessions:** Depop's sign-in cookie reportedly lasts about a year; Vinted's sessions are short and are
+  kept alive by a refresh cookie. What helps: one browser profile per marketplace, never clearing its cookies,
+  ticking "Remember me", and never opening two windows on the same profile (the Closet runs one at a time).
+- **Logos:** Simple Icons has a Claude mark but no OpenAI mark. Both marks on the buttons come from LobeHub Icons
+  (`@lobehub/icons-static-svg`, MIT), unaltered. OpenAI's guidance: label the button "Continue with ChatGPT", don't
+  alter the logo, and don't imply endorsement.
