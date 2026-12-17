@@ -1,8 +1,9 @@
 // 👕 Closet site. Talks to server/closet.js; shared rules in web/logic.js.
 // Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
 import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
-  LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice } from "./logic.js";
+  LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, brandKey } from "./brands.js";
+import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -263,9 +264,10 @@ async function shrink(file) {
     return await new Promise((ok) => c.toBlob(ok, "image/jpeg", .88));
   } finally { URL.revokeObjectURL(url); }
 }
-async function upload(id, files) {
+// role: what the photos show (item: the piece, its background comes off; flaw or tag: kept as taken)
+async function upload(id, files, role = "item") {
   for (const f of files) {
-    try { await api("POST", `/api/closet/items/${id}/photos`, await shrink(f), "image/jpeg"); }
+    try { await api("POST", `/api/closet/items/${id}/photos${role !== "item" ? "?role=" + role : ""}`, await shrink(f), "image/jpeg"); }
     catch (e) { toast(e.message, "bad"); }
   }
 }
@@ -347,26 +349,50 @@ const head = (title, left, right, sub = null) => h("div", { class: "sh-head" }, 
 
 // ------------------------------------------------------------------ the item
 const item = () => S.items.find((i) => i.id === ui.open);
-function openItem(id) {
-  if (ui.open !== id) ui.slide = 0;
+// tab: "details" (the item itself) or "insights" (how it's doing); a new item opens on Details, the same one keeps its tab
+function openItem(id, tab = null) {
+  if (ui.open !== id) { ui.slide = 0; ui.tab = "details"; }
+  if (tab) ui.tab = tab;
   ui.open = id;
-  go(`#item/${id}`);
+  go(`#item/${id}${ui.tab === "insights" ? "/insights" : ""}`);
   body.replaceChildren(); showSheet("item"); buildItem();
 }
-let built = null; // the item sheet's parts: { gallery, ai, fields, price, plats, log }
+let built = null; // the item sheet's parts: { gallery, ai, fields, price, plats, log } and the Insights cards (ins)
 function buildItem() {
   const it = item(); if (!it) return closeSheet();
   const parts = {
-    gallery: h("div"), thumbs: h("div", { class: "thumbs" }), serial: h("div"), ai: h("div"), fields: h("div"), price: h("div"), plats: h("div"), actions: h("div"), log: h("div"),
+    gallery: h("div"), thumbs: h("div", { class: "thumbs" }), phint: h("div"), serial: h("div"), ai: h("div"), fields: h("div"), price: h("div"), plats: h("div"), actions: h("div"), log: h("div"),
+    platsT: h("p", { class: "group-t anchor" }, "Marketplaces"), ins: h("div", { class: "insights" }),
   };
-  built = { id: it.id, parts, sig: {} };
-  body.replaceChildren(
-    head(it.title || "Untitled", h("button", { class: "txt-btn danger", onclick: () => removeItem(it.id) }, "Delete"), null, it.serial),
-    h("div", { class: "detail" },
-      h("div", { class: "detail-left" }, parts.gallery, parts.thumbs, parts.serial),
-      h("div", null, parts.ai, parts.fields, parts.price, h("p", { class: "group-t" }, "Marketplaces"), parts.plats, parts.actions, h("p", { class: "group-t" }, "History"), parts.log)));
+  const tabs = h("div", { class: "sh-tabs", role: "tablist", "aria-label": "Show" }, h("span", { class: "sh-pill", "aria-hidden": "true" }),
+    [["details", "Details"], ["insights", "Insights"]].map(([t, label]) => h("button", { role: "tab", "data-t": t, onclick: () => setTab(t) }, label)));
+  const detail = h("div", { class: "detail", role: "tabpanel" },
+    h("div", { class: "detail-left" }, parts.gallery, parts.thumbs, parts.phint, parts.serial),
+    h("div", null, parts.ai, parts.fields, parts.price, parts.platsT, parts.plats, parts.actions, h("p", { class: "group-t" }, "History"), parts.log));
+  built = { id: it.id, parts, sig: {}, tabs, detail };
+  body.replaceChildren(head(it.title || "Untitled", h("button", { class: "txt-btn danger", onclick: () => removeItem(it.id) }, "Delete"), null, it.serial), tabs, detail, parts.ins);
   buildFields(it, parts.fields);
+  buildInsights(parts.ins);
+  showTab();
   patchItem(true);
+}
+// Details | Insights: both are built once; the hidden one isn't redrawn until it shows (its signatures are cleared)
+function setTab(t) {
+  if (!built || ui.tab === t) return;
+  ui.tab = t; go(`#item/${built.id}${t === "insights" ? "/insights" : ""}`);
+  showTab(); body.scrollTo({ top: 0, behavior: "auto" }); patchItem();
+}
+function showTab() {
+  const on = ui.tab === "insights" ? "insights" : "details";
+  built.tabs.dataset.on = on;
+  for (const b of built.tabs.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.t === on));
+  built.detail.hidden = on !== "details"; built.parts.ins.hidden = on !== "insights";
+  if (on === "insights") { closePhotoMenu(); for (const k of Object.keys(built.sig)) if (k.startsWith("i-")) delete built.sig[k]; }
+}
+// from Insights to a place in Details: a field to fill in, Marketplaces, the AI card
+function goDetails(target, focus = null) {
+  setTab("details");
+  requestAnimationFrame(() => { target?.scrollIntoView({ block: focus ? "center" : "start", behavior: reduced ? "auto" : "smooth" }); focus?.focus({ preventScroll: true }); });
 }
 function changedPart(name, v) { const s = JSON.stringify(v); if (built.sig[name] === s) return false; built.sig[name] = s; return true; }
 function patchItem(first = false) {
@@ -375,31 +401,48 @@ function patchItem(first = false) {
   if (ui.sheet !== "item") return;
   if (!built || built.id !== it.id) return buildItem();
   const P = built.parts;
-  if (changedPart("gallery", it.photos.map((p) => [p.id, p.cut, p.v]).concat(it.cover, it.title, it.ai?.state, S.info?.cutout?.local, S.info?.ai?.ready, removing.size))) renderGallery(it, P);
+  // typing a photo's note: the gallery (and the menu the box is in) waits until the box is left
+  const noting = document.activeElement?.matches?.(".ph-menu input");
+  if (!noting && changedPart("gallery", it.photos.map((p) => [p.id, p.cut, p.v, roleOf(p), p.note]).concat(it.cover, it.title, it.ai?.state, it.condition, it.status, S.info?.cutout?.local, S.info?.ai?.ready, removing.size))) renderGallery(it, P);
   if (changedPart("serial", [it.serial, it.title])) { renderSerial(it, P.serial); const t = body.querySelector("#sheet-title .t"); if (t) t.textContent = it.title || "Untitled"; }
   if (changedPart("ai", [it.ai, it.photos.length, S.info?.ai?.ready])) renderAI(it, P.ai);
   patchFields(it, first);
-  if (changedPart("price", [it.price, it.estimate, it.cost, it.status, it.sold])) renderPrice(it, P.price);
+  if (changedPart("price", [it.price, it.estimate, it.cost, it.floor, it.status, it.sold])) renderPrice(it, P.price);
   if (changedPart("plats", [it.platforms, it.status, S.info.platforms, S.info.windows, readyCheck(it).ok])) renderPlats(it, P.plats, P.actions);
   if (changedPart("log", it.log.length)) P.log.replaceChildren(h("ul", { class: "group log" }, it.log.slice(-8).reverse().map((l) => h("li", null, h("span", null, l.what), h("time", { datetime: l.at }, ago(l.at))))));
+  if (ui.tab === "insights") patchInsights(it);
 }
 
 // photos the user just removed: hidden at once, deleted for good after a few seconds unless Undo is pressed
 const removing = new Map(); // photo id → { itemId, timer }
 function flushPhotoRemovals() { for (const [pid, r] of removing) { clearTimeout(r.timer); api("DELETE", `/api/closet/items/${r.itemId}/photos/${pid}`, undefined).catch(() => {}); } removing.clear(); }
 const shownPhotos = (it) => orderedPhotos(it).filter((p) => !removing.has(p.id));
+// what a photo can show: the + menu, the photo menu and the hints use these words
+const PHOTO_KINDS = [["item", "Photos of the piece", "Front, back, details"], ["flaw", "Wear or a flaw", "Stains, holes, pilling, close up"], ["tag", "Tags and labels", "Brand, size, care tag"]];
+const ROLE_SHORT = { flaw: "Flaw", tag: "Tag" };
+// a file picker for one kind of photo, opened inside the click (a picker opened later is blocked)
+function pickPhotos(id, role = "item") {
+  const inp = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+  inp.addEventListener("change", () => { const f = [...inp.files]; inp.remove(); if (f.length) upload(id, f, role); });
+  inp.addEventListener("cancel", () => inp.remove());
+  document.body.append(inp); inp.click();
+}
 function renderGallery(it, P) {
+  const reopen = ui.phMenu; // a menu that was open stays open over the new thumbnails
   closePhotoMenu();
   const ph = shownPhotos(it);
   if ((ui.slide || 0) >= ph.length) ui.slide = Math.max(0, ph.length - 1);
   const slides = h("div", { class: "slides" }, ph.length ? ph.map((p) => {
-    const raw = h("img", { class: "rawimg" + (p.cut === true ? " hidden" : ""), src: photoUrl(p, "raw"), alt: p.cut === true ? "" : it.title || "Item photo" });
+    const role = roleOf(p);
+    const raw = h("img", { class: "rawimg" + (p.cut === true ? " hidden" : ""), src: photoUrl(p, "raw"), alt: p.cut === true ? "" : role === "item" ? it.title || "Item photo" : `${PHOTO_ROLE_LABEL[role]}${p.note ? ": " + p.note : ""}` });
     const s = h("div", { class: "slide" + (p.cut === "working" ? " cutting" : "") }, raw);
     if (p.cut === true) {
       const cut = h("img", { class: "cutimg hidden", src: photoUrl(p, "cut"), alt: it.title || "Item photo" });
       cut.onload = () => requestAnimationFrame(() => { if (!s.classList.contains("show-raw")) cut.classList.remove("hidden"); });
       s.append(cut);
     }
+    // a flaw or tag photo says what it shows (kept as taken on purpose: never "Remove background again")
+    if (role !== "item") s.append(h("span", { class: "role-chip " + role, title: p.note || "" }, h("b", null, ROLE_SHORT[role]), p.note ? h("span", null, p.note) : null));
     return s;
   }) : h("div", { class: "slide" }, h("span", { class: "ghost", style: "position:absolute;inset:0;display:grid;place-items:center;font-size:60px;color:var(--label3)" }, "👕")));
   const dots = h("div", { class: "gal-dots" }, ph.length > 1 ? ph.map((_, i) => h("i", { class: i === (ui.slide || 0) ? "on" : "" })) : null);
@@ -414,7 +457,7 @@ function renderGallery(it, P) {
         const r = s.querySelector(".rawimg"), c = s.querySelector(".cutimg"); if (!c) return;
         s.classList.add("swap"); const on = s.classList.toggle("show-raw"); c.classList.toggle("hidden", on); r.classList.toggle("hidden", !on); drawTools();
       } }, raw ? "Show without background" : "Show original") : null,
-      p && p.cut === false ? h("button", { class: "chip-btn", title: p.cutMsg || "", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/photos/${p.id}/cut`, {})) }, "Remove background again") : null].filter(Boolean));
+      p && p.cut === false && roleOf(p) === "item" ? h("button", { class: "chip-btn", title: p.cutMsg || "", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/photos/${p.id}/cut`, {})) }, "Remove background again") : null].filter(Boolean));
   };
   drawTools();
   // what's happening, in words, over the photo (a phone shows only the photo at first)
@@ -428,22 +471,55 @@ function renderGallery(it, P) {
   slides.addEventListener("scroll", () => { const i = Math.round(slides.scrollLeft / slides.clientWidth); if (i !== ui.slide) { ui.slide = i; [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i)); [...P.thumbs.querySelectorAll(".thumb:not(.add)")].forEach((t, k) => t.classList.toggle("on", k === i)); drawTools(); } }, { passive: true });
   P.gallery.replaceChildren(h("div", { class: "gallery" }, slides, dots, tools, status));
   requestAnimationFrame(() => { slides.scrollLeft = (ui.slide || 0) * slides.clientWidth; });
-  const addIn = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: (e) => { const f = [...e.target.files]; e.target.value = ""; upload(it.id, f); } });
-  // a thumbnail: shows that photo and offers "Make cover / Move / Remove" (no hidden × that deletes at once)
-  P.thumbs.replaceChildren(...ph.map((p, i) => h("button", { class: "thumb" + (i === (ui.slide || 0) ? " on" : ""), "aria-label": `Photo ${i + 1}${i === 0 ? " (cover)" : ""}: options`, "aria-haspopup": "menu",
+  // a thumbnail: shows that photo and offers "Make cover / Move / Remove" (no hidden × that deletes at once); flaw and
+  // tag photos wear their kind where the cover says "Cover"
+  const addBtn_ = ph.length < 12 ? h("button", { class: "thumb add", title: "Add photos: the piece, a flaw, or the tags", "aria-label": "Add photos", "aria-haspopup": "menu", onclick: (e) => addMenu(it, e.currentTarget) }, "+") : null;
+  P.thumbs.replaceChildren(...ph.map((p, i) => { const role = roleOf(p);
+    return h("button", { class: "thumb" + (i === (ui.slide || 0) ? " on" : ""), "aria-label": `Photo ${i + 1}${role !== "item" ? ` (${PHOTO_ROLE_LABEL[role].toLowerCase()})` : i === 0 ? " (cover)" : ""}: options`, "aria-haspopup": "menu",
       onclick: (e) => { ui.slide = i; slides.scrollTo({ left: i * slides.clientWidth, behavior: reduced ? "auto" : "smooth" }); photoMenu(it, p, i, ph, e.currentTarget); } },
-    h("img", { src: photoUrl(p), alt: "" }), i === 0 && ph.length > 1 ? h("span", { class: "cover-tag" }, "Cover") : null)),
-    ph.length < 12 ? h("button", { class: "thumb add", title: "Add photos (labels and tags help)", "aria-label": "Add photos", onclick: () => addIn.click() }, "+", addIn) : null);
+    h("img", { src: photoUrl(p), alt: "" }), role !== "item" ? h("span", { class: "cover-tag " + role }, ROLE_SHORT[role]) : i === 0 && ph.length > 1 ? h("span", { class: "cover-tag" }, "Cover") : null); }),
+    addBtn_);
+  // one gentle nudge under the thumbnails: the tags first (buyers and the AI both use them), then wear on a worn piece
+  const has = (r) => it.photos.some((p) => roleOf(p) === r);
+  const nudge = !ph.length || it.status === "sold" || ph.length >= 12 ? null
+    : !has("tag") ? ["tag", "Add a photo of the tags: buyers trust it, and the AI reads the size from it.", "Add tags"]
+    : ["good", "fair"].includes(it.condition) && !has("flaw") ? ["flaw", "Show any wear up close: buyers trust you more for it.", "Add a close-up"] : null;
+  P.phint.replaceChildren(...(nudge ? [h("div", { class: "ph-hint" }, h("span", null, nudge[1]), h("button", { class: "small-btn", onclick: () => pickPhotos(it.id, nudge[0]) }, nudge[2]))] : []));
+  if (reopen === "add" && addBtn_) addMenu(it, addBtn_, false);
+  else if (reopen) { const i = ph.findIndex((p) => p.id === reopen); if (i >= 0) photoMenu(it, ph[i], i, ph, P.thumbs.children[i], false); }
 }
-function closePhotoMenu() { body.querySelector(".ph-menu")?.remove(); }
-function photoMenu(it, p, i, ph, anchor) {
-  closePhotoMenu();
+function closePhotoMenu() { body.querySelector(".ph-menu")?.remove(); ui.phMenu = null; }
+// the + thumbnail: which kind of photo to add (each opens the picker and adds them as that kind)
+function addMenu(it, anchor, focus = true) {
+  if (ui.phMenu === "add" && focus) return closePhotoMenu();
+  closePhotoMenu(); ui.phMenu = "add";
+  const m = h("div", { class: "ph-menu kinds", role: "menu", "aria-label": "Add photos" },
+    PHOTO_KINDS.map(([role, t, sub]) => h("button", { role: "menuitem", class: "kind " + role, onclick: () => { closePhotoMenu(); pickPhotos(it.id, role); } }, h("b", null, t), h("small", null, sub))),
+    h("button", { role: "menuitem", class: "kind-cancel", onclick: closePhotoMenu }, "Cancel"));
+  anchor.closest(".thumbs").after(m);
+  if (focus) m.querySelector("button")?.focus({ preventScroll: true });
+}
+function photoMenu(it, p, i, ph, anchor, focus = true) {
+  closePhotoMenu(); ui.phMenu = p.id;
+  const role = roleOf(p);
   const saveOrder = (order) => run(() => api("PATCH", `/api/closet/items/${it.id}`, { photoOrder: [...order, ...it.photos.map((x) => x.id).filter((x) => !order.includes(x))], cover: order[0] }));
+  const patchPhoto = (b) => run(() => api("PATCH", `/api/closet/items/${it.id}/photos/${p.id}`, b));
   const ids = ph.map((x) => x.id);
   const move = (to) => { const o = ids.slice(); o.splice(i, 1); o.splice(to, 0, p.id); ui.slide = to; closePhotoMenu(); saveOrder(o); };
   const item_ = (label, fn, cls = "") => h("button", { role: "menuitem", class: cls, onclick: fn }, label);
+  // what the photo shows: the server takes the background off a piece, and leaves a flaw or tag as taken
+  const kind = h("div", { class: "ph-row" }, h("span", null, "This photo shows"),
+    h("div", { class: "seg-mini", role: "group", "aria-label": "This photo shows" }, [["item", "The piece"], ["flaw", "A flaw"], ["tag", "A tag"]].map(([r, t]) =>
+      h("button", { "aria-pressed": String(r === role), onclick: () => { if (r !== role) patchPhoto({ role: r }).then(() => toast(r === "item" ? "Now a photo of the piece: removing its background" : `Now a ${r} photo, kept as taken`, "ok", "✓")); } }, t))));
+  // a one-line note for a flaw or tag photo: the AI reads it, and buyers see what it shows
+  const note = role === "item" ? null : h("input", { class: "ph-note", type: "text", maxlength: NOTE_MAX, value: p.note || "", enterkeyhint: "done", autocomplete: "off",
+    placeholder: role === "flaw" ? "What's the flaw? e.g. small stain on the left cuff" : "Anything to note? e.g. size L, 80% cotton", "aria-label": role === "flaw" ? "What's the flaw" : "A note about this tag",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); note.blur(); } },
+    onchange: () => patchPhoto({ note: note.value }).then((r) => { if (r) toast("Note saved", "ok", "✓"); }),
+    onblur: () => setTimeout(() => patchItem(), 0) }); // a live update held back while typing comes in now
   const m = h("div", { class: "ph-menu", role: "menu" },
-    i > 0 ? item_("Make cover photo", () => move(0)) : h("p", null, "This is the cover photo: buyers see it first."),
+    kind, note,
+    role !== "item" ? null : i > 0 ? item_("Make cover photo", () => move(0)) : h("p", null, "This is the cover photo: buyers see it first."),
     i > 0 ? item_("Move left", () => move(i - 1)) : null,
     i < ph.length - 1 ? item_("Move right", () => move(i + 1)) : null,
     item_("Remove photo", () => {
@@ -454,7 +530,7 @@ function photoMenu(it, p, i, ph, anchor) {
     }, "danger"),
     item_("Cancel", closePhotoMenu));
   anchor.closest(".thumbs").after(m);
-  m.querySelector("button")?.focus({ preventScroll: true });
+  if (focus) m.querySelector(".seg-mini button[aria-pressed='true']")?.focus({ preventScroll: true });
 }
 async function renderSerial(it, box) {
   // on the computer, localhost would mean "this phone" once printed: labels point at the computer's Wi-Fi address
@@ -583,7 +659,10 @@ function renderPrice(it, box) {
   }
   if (it.price && it.status !== "sold") kids.push(h("div", { class: "nets" }, PLATFORMS.map((p) => h("div", { class: "net", title: FEES[p].note }, h("small", null, `You get on ${PLATFORM[p].name}`), h("b", null, usd(netOf(p, it.price), 2))))));
   const cost = moneyInput({ value: it.cost, label: "What you paid, in dollars", placeholder: "optional", onSave: patch("cost") });
-  kids.push(h("div", { class: "group", style: "margin-top:14px;box-shadow:none;background:var(--fill2)" }, h("div", { class: "cell edit" }, h("label", null, "You paid"), h("span", { class: "unit pre" }, "$"), cost)));
+  // the lowest price you'd take: Insights never suggests a cut below it (nor below what you paid, after fees)
+  const floor = moneyInput({ value: it.floor, label: "The lowest price you'd take, in dollars", placeholder: "optional", onSave: patch("floor") });
+  kids.push(h("div", { class: "group", style: "margin-top:14px;box-shadow:none;background:var(--fill2)" }, h("div", { class: "cell edit" }, h("label", null, "You paid"), h("span", { class: "unit pre" }, "$"), cost),
+    it.status !== "sold" ? h("div", { class: "cell edit wide-l" }, h("label", null, "Lowest you'd take"), h("span", { class: "unit pre" }, "$"), floor) : null));
   box.replaceChildren(h("div", { class: "price-card" }, kids));
 }
 const MODE_LABEL = { assist: "Fills it in, you press Post", auto: "Posts for me", kit: "Post it yourself (copy & paste)" };
@@ -676,6 +755,358 @@ async function removeItem(id) {
   if (!confirm(`Delete ${it?.serial} “${it?.title || "Untitled"}” and its photos? Listings already up stay up.`)) return;
   await run(() => api("DELETE", `/api/closet/items/${id}`, undefined));
   closeSheet();
+}
+
+// ------------------------------------------------------------------ Insights: how the item is doing, and what to change
+// The rules are in web/insights.js (pure, and the tests cover them); this only draws them. Each card redraws when its own
+// numbers change (changedPart "i-…"); the boxes you type views and likes into are built once and patched in place.
+// Charts are hand-drawn SVG: one colour per marketplace (--viz-1..3, checked for colour blindness in light and dark),
+// thin marks, a hover read-out, and every number also in words or a "See the numbers" list.
+const svgEl = (tag, attrs, ...kids) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) n.setAttribute(k, v); for (const k of kids.flat(9)) if (k != null && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k))); return n; };
+const plural = (n, w) => `${n.toLocaleString("en-US")} ${w}${n === 1 ? "" : "s"}`;
+const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const VIZ = { depop: 1, grailed: 2, vinted: 3 }; // a marketplace keeps its colour in every chart
+// round axis steps: 1, 2 or 5 × 10ⁿ
+const niceStep = (span, n = 4) => { const raw = Math.max(span / n, 1e-9), p = 10 ** Math.floor(Math.log10(raw)), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+// labels in one row: pushed apart so none overlap, kept inside a..b (→ each with its left edge)
+function spread(labels, a, b) {
+  const L = labels.map((l) => ({ ...l, w: l.text.length * 6.4 + 6 })).sort((p, q) => p.x - q.x);
+  for (const l of L) l.left = Math.min(Math.max(a, l.x - l.w / 2), b - l.w);
+  for (let i = 1; i < L.length; i++) L[i].left = Math.max(L[i].left, L[i - 1].left + L[i - 1].w);
+  for (let i = L.length - 1; i >= 0; i--) L[i].left = Math.max(a, Math.min(L[i].left, (i === L.length - 1 ? b : L[i + 1].left) - L[i].w));
+  return L;
+}
+// a ring meter: share 0-1 filled, on a faint track of the same colour; it fills in once when drawn
+function ring(share, tone, label) {
+  const r = 19, c = 2 * Math.PI * r, k = Math.max(0, Math.min(1, share || 0));
+  const fill = svgEl("circle", { cx: 24, cy: 24, r, class: "ring-fill", transform: "rotate(-90 24 24)" });
+  fill.style.strokeDasharray = `${reduced ? c * k : 0} ${c}`;
+  if (!reduced) requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.strokeDasharray = `${c * k} ${c}`; }));
+  return svgEl("svg", { viewBox: "0 0 48 48", class: "ring " + tone, role: "img", "aria-label": label }, svgEl("circle", { cx: 24, cy: 24, r, class: "ring-track" }), fill);
+}
+const fill = (box, ...kids) => box.replaceChildren(...kids.flat(9).filter((k) => k != null && k !== false)); // replaceChildren would print "null"
+const cardW = (card) => Math.max(240, Math.round(card.clientWidth - 32)); // a chart's width: its card's, less the padding
+async function setPrice(it, price) {
+  const old = it.price;
+  const ok = await run(async () => { await api("PATCH", `/api/closet/items/${it.id}`, { price }); return true; });
+  if (ok) toast(`Price is now ${usd(price)}`, "ok", "✓", { label: "Undo", fn: () => run(() => api("PATCH", `/api/closet/items/${it.id}`, { price: old })) });
+}
+async function setTitle(it, title) {
+  const old = it.title;
+  const ok = await run(async () => { await api("PATCH", `/api/closet/items/${it.id}`, { title }); return true; });
+  if (ok) toast("New title saved", "ok", "✓", { label: "Undo", fn: () => run(() => api("PATCH", `/api/closet/items/${it.id}`, { title: old })) });
+}
+const askAI = (it) => run(() => api("POST", `/api/closet/items/${it.id}/review`, {}));
+
+function buildInsights(box) {
+  const sec = (title) => { const card = h("div", { class: "ins-card" }); return { el: h("section", { class: "ins-sec" }, h("p", { class: "group-t" }, title), card), card }; };
+  const tiles = h("div", { class: "tiles" });
+  const I = { glance: { el: h("section", { class: "ins-sec" }, h("p", { class: "group-t" }, "At a glance"), tiles), card: tiles },
+    todo: sec("What to do now"), price: sec("Price against similar pieces"), views: sec("Views and likes"), checks: sec("Why it might not be selling"),
+    ai: sec("Ask AI for a deeper look"), record: sec("Your track record"), history: sec("Price history") };
+  I.views.chart = h("div"); I.views.form = h("div", { class: "stat-form" }); I.views.check = h("div");
+  I.views.card.append(I.views.chart, I.views.form, I.views.check);
+  box.setAttribute("role", "tabpanel");
+  fill(box, I.glance.el, h("div", { class: "ins-cols" }, h("div", null, I.todo.el, I.price.el, I.views.el), h("div", null, I.checks.el, I.ai.el, I.record.el, I.history.el)));
+  built.ins = I;
+}
+function patchInsights(it) {
+  const I = built.ins; if (!I) return;
+  const ins = insights(it, { now: Date.now(), items: S.items });
+  if (changedPart("i-glance", [ins.stage, ins.days.listed, ins.engagement, ins.score, ins.stats, it.sold, ins.price])) insGlance(it, ins, I.glance.card);
+  if (changedPart("i-todo", [ins.suggestion, ins.tips, ins.live, ins.price])) insTodo(it, ins, I.todo.card);
+  if (changedPart("i-price", [ins.comps, ins.price, ins.suggestion, ins.floor, ins.breakEven, it.floor, ins.market, it.status, cardW(I.price.card)])) insPrice(it, ins, I.price.card);
+  insViews(it, ins, I.views);
+  I.checks.el.hidden = it.status === "sold"; // sold: nothing is holding it back any more
+  if (changedPart("i-checks", [ins.checks, ins.price, it.status])) insChecks(it, ins, I.checks.card);
+  I.ai.el.hidden = it.status === "sold" && it.review?.state !== "done";
+  if (changedPart("i-ai", [it.review, S.info?.ai?.ready, S.info?.ai?.provider, it.title, it.price, it.status])) insAI(it, I.ai.card);
+  if (changedPart("i-record", [ins.record, ins.days.listed, ins.stage, it.brand, it.category])) insRecord(it, ins, I.record.card);
+  if (changedPart("i-history", [ins.history, ins.season, it.status, cardW(I.history.card)])) insHistory(it, ins, I.history.card);
+}
+
+// 1 · at a glance: days on the market, views, likes, and the listing's health (or what it sold for)
+function insGlance(it, ins, box) {
+  const d = ins.days.listed, E = ins.engagement, sold = it.status === "sold";
+  const asOf = Object.values(ins.stats).map((s) => s.at).sort().at(-1);
+  const tile = (viz, label, value, sub, extra = null, cls = "") => h("div", { class: "tile " + cls }, viz, h("div", { class: "tile-t" }, h("small", null, label), h("b", null, value), sub ? h("i", null, sub) : null, extra));
+  const out = [];
+  if (d == null) out.push(tile(null, "On the market", sold ? "Sold" : "Not listed yet", sold ? "" : "Days, views and likes count from when it's live.",
+    sold ? null : h("button", { class: "small-btn fill", onclick: () => goDetails(built.parts.platsT) }, "Post it"), "wide"));
+  else {
+    const tone = d < RULES.typical ? "blue" : d < RULES.stale ? "orange" : "red";
+    out.push(tile(ring(d / RULES.typical, tone, `${plural(d, "day")}; most pieces sell within ${RULES.typical} days`), sold ? "Sold after" : "On the market", plural(d, "day"),
+      d <= RULES.typical ? "Most sell within about 3 weeks" : "Longer than most: about 3 weeks is usual"));
+  }
+  if (d != null || Object.keys(ins.stats).length) {
+    out.push(tile(null, "Views", E.views == null ? "—" : E.views.toLocaleString("en-US"), E.views == null ? (sold ? "None added" : "Add them under Views and likes") : asOf ? `As of ${shortDate(asOf)}` : ""));
+    out.push(tile(null, "Likes", E.likes == null ? "—" : E.likes.toLocaleString("en-US"),
+      E.offers ? plural(E.offers, "offer") : E.likeRate != null ? `${Math.round(E.likeRate * 100)}% of viewers` : E.likes == null ? (sold ? "None added" : "Add them under Views and likes") : asOf ? `As of ${shortDate(asOf)}` : ""));
+  }
+  if (sold) {
+    const first = it.prices?.[0]?.price || ins.price, off = it.sold?.price && first ? Math.round((1 - it.sold.price / first) * 100) : null;
+    out.push(tile(null, "Sold for", usd(it.sold?.price), off > 0 ? `${off}% under the first price` : off != null ? "At the first price or more" : "", null, d == null ? "wide" : ""));
+  } else {
+    const fails = ins.checks.filter((c) => !c.ok).length, tone = ins.score >= 80 ? "green" : ins.score >= 50 ? "orange" : "red";
+    out.push(tile(ring(ins.score / 100, tone, `Listing health ${ins.score} out of 100`), "Listing health", [String(ins.score), h("span", { class: "of" }, "/100")],
+      fails ? `${plural(fails, "thing")} to improve` : "Nothing to fix", null, d == null ? "wide" : ""));
+  }
+  fill(box, ...out);
+}
+
+// 2 · what to do now: the one suggestion, and the button that does it
+const tipList = (tips) => h("ul", { class: "tips" }, tips.map((t) => h("li", null, platMark(t.platform, "plogo sm"), h("span", null, t.text.replace(/^\w+: (.)/, (_, c) => c.toUpperCase())))));
+function insTodo(it, ins, box) {
+  const s = ins.suggestion, kids = [h("b", { class: "todo-t" }, s.title), s.why ? h("p", { class: "todo-why" }, s.why) : null];
+  if ((s.action === "drop" || s.action === "raise") && s.price) {
+    const p0 = ins.live[0] || "depop";
+    kids.push(h("button", { class: "big-btn", onclick: () => setPrice(it, s.price) }, `Change price to ${usd(s.price)}`),
+      h("p", { class: "hint c" }, `${Math.abs(s.pct)}% ${s.action === "drop" ? "less" : "more"} than now · you'd get ${usd(netOf(p0, s.price), 2)} on ${PLATFORM[p0].name}`));
+  } else if (s.action === "offer" && s.price) {
+    kids.push(h("button", { class: "big-btn", onclick: () => copy(String(s.price), "Offer price") }, `Copy ${usd(s.price)}`),
+      h("p", { class: "ins-sub" }, "Then send it where it's live"), tipList(ins.tips));
+  } else if (s.action === "list" && !ins.price) { // (not listed yet: the Post it button is in At a glance)
+    const priceIn = built.parts.price.querySelector(".price-big input");
+    kids.push(h("button", { class: "big-btn plain", onclick: () => goDetails(priceIn, priceIn) }, "Add a price"));
+  }
+  if (["hold", "drop", "raise", "floor"].includes(s.action) && ins.live.length) kids.push(h("details", { class: "more" }, h("summary", null, "How to do this on each marketplace"), tipList(ins.tips)));
+  fill(box, ...kids);
+}
+
+// 3 · the price against similar pieces: one dollar axis; sold ones filled, ones for sale hollow, yours and the suggestion as lines
+function insPrice(it, ins, box) {
+  const m = ins.market, sold = it.status === "sold";
+  if (!ins.comps.length && !m.soldMedian) {
+    fill(box, h("p", { class: "ins-empty" }, sold ? "No price research was done for this one." : "No price research yet. Fill in with AI to research what similar pieces sold for."),
+      sold ? null : h("button", { class: "small-btn", onclick: () => goDetails(built.parts.ai) }, "Go to Fill in"));
+    return;
+  }
+  const kids = [stripChart(it, ins, cardW(box))];
+  if (m.soldMedian) kids.push(h("p", { class: "ins-line" }, "Similar pieces sold for about ", h("b", null, usd(m.soldMedian)), m.soldCount ? ` (${m.soldCount} found)` : " (the AI's estimate)"));
+  if (m.askMedian) kids.push(h("p", { class: "ins-line" }, "Ones still for sale ask about ", h("b", null, usd(m.askMedian)), ` (${m.askCount} found)`));
+  if (ins.price && !sold) kids.push(h("p", { class: "ins-sub" }, `At ${usd(ins.price)} you'd get`), h("div", { class: "nets" }, PLATFORMS.map((p) => h("div", { class: "net", title: FEES[p].note }, h("small", null, `on ${PLATFORM[p].name}`), h("b", null, usd(ins.nets[p], 2))))));
+  fill(box, ...kids);
+}
+function stripChart(it, ins, W) {
+  const m = ins.market, s = ins.suggestion, sold = it.status === "sold";
+  const dots = ins.comps.map((c) => ({ v: Number(c.price), sold: !!c.sold, c })).sort((a, b) => a.v - b.v);
+  const sugg = ["drop", "raise", "offer"].includes(s.action) && s.price && s.price !== ins.price ? s.price : null;
+  const band = m.low && m.high && m.high > m.low ? [m.low, m.high] : null;
+  const lowest = ins.floor, lowWord = it.floor && Number(it.floor) >= (ins.breakEven || 0) ? "Your lowest" : "Covers your cost";
+  const vals = [...dots.map((d) => d.v), ins.price, sugg, lowest, ...(band || [])].filter((v) => v > 0);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 10) { lo -= 5; hi += 5; }
+  const step = niceStep(hi - lo, W < 420 ? 3 : 5); lo = Math.max(0, Math.floor(lo / step) * step); hi = Math.ceil(hi / step) * step;
+  const L = 14, R = W - 14, x = (v) => L + ((v - lo) / (hi - lo)) * (R - L);
+  const Y = 60, AX = 92, H = lowest ? 134 : 116;
+  const soldD = dots.filter((d) => d.sold), askD = dots.filter((d) => !d.sold), rng = (l) => (l.length > 1 ? `from ${usd(l[0].v)} to ${usd(l.at(-1).v)}` : `at ${usd(l[0].v)}`);
+  const said = [soldD.length ? `${soldD.length} similar sold ${rng(soldD)}.` : "", askD.length ? `${askD.length} for sale ${rng(askD)}.` : "", band ? `Usual range ${usd(band[0])} to ${usd(band[1])}.` : "",
+    ins.price ? `Yours: ${usd(ins.price)}.` : "", sugg ? `Suggested: ${usd(sugg)}.` : "", lowest ? `${lowWord}: ${usd(lowest)}.` : ""].filter(Boolean).join(" ");
+  const svg = svgEl("svg", { class: "viz strip", viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": "Prices of similar pieces. " + said });
+  if (band) svg.append(svgEl("rect", { class: "band", x: x(band[0]), y: Y - 18, width: x(band[1]) - x(band[0]), height: 36, rx: 8 }, svgEl("title", null, `Usual range: ${usd(band[0])} to ${usd(band[1])}`)));
+  svg.append(svgEl("line", { class: "axis", x1: L, x2: R, y1: AX, y2: AX }));
+  for (let v = lo; v <= hi + 1e-9; v += step) svg.append(svgEl("line", { class: "tick", x1: x(v), x2: x(v), y1: AX, y2: AX + 4 }),
+    svgEl("text", { class: "tick-l", x: x(v), y: AX + 17, "text-anchor": v === lo ? "start" : v >= hi - 1e-9 ? "end" : "middle" }, usd(v)));
+  if (lowest) svg.append(svgEl("line", { class: "floor", x1: x(lowest), x2: x(lowest), y1: AX - 8, y2: AX + 8 }),
+    ...spread([{ x: x(lowest), text: `${lowWord} ${usd(lowest)}` }], 0, W).map((l) => svgEl("text", { class: "floor-l", x: l.left, y: H - 4 }, l.text)));
+  const marks = [ins.price && { v: ins.price, cls: "yours", text: `${sold ? "Listed at" : "Yours"} ${usd(ins.price)}` }, sugg && { v: sugg, cls: "sugg", text: `${s.action === "offer" ? "Offer" : "Try"} ${usd(sugg)}` }].filter(Boolean);
+  for (const mk of marks) svg.append(svgEl("line", { class: "mark " + mk.cls, x1: x(mk.v), x2: x(mk.v), y1: 21, y2: AX }));
+  for (const l of spread(marks.map((mk) => ({ ...mk, x: x(mk.v) })), 0, W)) svg.append(svgEl("text", { class: "mark-l " + l.cls, x: l.left, y: 13 }, l.text));
+  // pieces at nearly the same price stack up and down instead of hiding each other
+  const placed = [];
+  for (const d of dots) {
+    const px = x(d.v), lane = [0, -1, 1, -2, 2].find((k) => !placed.some((o) => o.k === k && Math.abs(o.x - px) < 11)) ?? 0;
+    placed.push({ k: lane, x: px });
+    svg.append(svgEl("g", { class: "dot " + (d.sold ? "sold" : "ask") }, svgEl("circle", { class: "hit", cx: px, cy: Y + lane * 11, r: 11 }), svgEl("circle", { cx: px, cy: Y + lane * 11, r: d.sold ? 5 : 4.5 }),
+      svgEl("title", null, `${d.c.title}: ${usd(d.v)}, ${d.sold ? "sold" : "for sale"}${d.c.where ? " on " + d.c.where : ""}`)));
+  }
+  const key = (cls, text) => h("span", { class: "key" }, h("i", { class: "k-" + cls }), text);
+  return h("div", { class: "viz-box" }, svg,
+    h("div", { class: "viz-legend" }, soldD.length ? key("sold", "Sold") : null, askD.length ? key("ask", "For sale") : null, band ? key("band", "Usual range") : null,
+      ins.price ? key("yours", sold ? "Listed price" : "Your price") : null, sugg ? key("sugg", "Suggested") : null),
+    dots.length ? h("details", { class: "more" }, h("summary", null, "See the list"), h("ul", { class: "comps" }, dots.map(({ c, v }) => h("li", null,
+      h("span", { class: "cchip" + (c.sold ? " s" : "") }, c.sold ? "Sold" : "For sale"), c.url ? h("a", { class: "ctitle", href: c.url, target: "_blank", rel: "noopener noreferrer" }, c.title) : h("span", { class: "ctitle" }, c.title),
+      c.where ? h("em", null, c.where) : null, h("b", null, usd(v)))))) : null);
+}
+
+// 4 · views and likes: a chart over time (once there are two days), and boxes to copy today's numbers into
+function insViews(it, ins, V) {
+  const sold = it.status === "sold", live = ins.live, series = ins.series;
+  if (changedPart("i-vchart", [series, live, sold, cardW(V.card)])) {
+    const pts = Object.values(series).flat(), days = new Set(pts.map((e) => e.at.slice(0, 10)));
+    V.chart.replaceChildren(...(!pts.length ? [h("p", { class: "ins-empty" }, sold ? "No numbers were added while it was for sale." : live.length
+        ? "No numbers yet. Copy them from your listing every few days, and a chart shows how it's going." : "Post it first. Then copy the views and likes your listing shows, and a chart shows how it's going.")]
+      : days.size < 2 ? [h("div", { class: "stat-now" }, Object.entries(ins.stats).map(([p, v]) => h("div", null, platMark(p, "plogo sm"),
+          h("span", { class: "sn-t" }, STAT_KEYS.filter((k) => Number.isFinite(v[k])).map((k) => plural(v[k], STAT_LABEL[k].toLowerCase().replace(/s$/, ""))).join(" · ")), h("time", null, shortDate(v.at))))),
+        h("p", { class: "hint c" }, "Add the numbers again in a few days, and a chart shows the trend.")]
+      : [lineCharts(series, cardW(V.card))]));
+  }
+  if (changedPart("i-vform", [live, sold])) {
+    V.form.replaceChildren(...(sold || !live.length ? [] : [h("p", { class: "ins-sub" }, "What your listing shows today"),
+      ...live.map((p) => {
+        const inputs = STAT_KEYS.map((k) => h("input", { type: "text", inputmode: "numeric", autocomplete: "off", enterkeyhint: "done", placeholder: "0", "data-p": p, "data-k": k,
+          "aria-label": `${PLATFORM[p].name} ${STAT_LABEL[k].toLowerCase()}`, onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); saveStats(it.id, p, inputs); } } }));
+        return h("div", { class: "stat-row" }, platMark(p, "plogo sm"), inputs.map((inp, i) => h("label", null, h("small", null, STAT_LABEL[STAT_KEYS[i]]), inp)),
+          h("button", { class: "small-btn", onclick: () => saveStats(it.id, p, inputs) }, "Save"));
+      }),
+      h("p", { class: "hint c" }, "Depop shows likes; views only on boosted listings. Vinted shows favourites. Copy what your listing page shows.")]));
+  }
+  // the numbers saved last go back in the boxes, never under typing
+  for (const inp of V.form.querySelectorAll("input[data-k]")) {
+    const v = ins.stats[inp.dataset.p]?.[inp.dataset.k], s = v == null ? "" : String(v);
+    if (document.activeElement !== inp && inp.dataset.v !== s) { inp.value = s; inp.dataset.v = s; }
+  }
+  // the helper can read them from the live listings, on the computer the Closet runs on
+  const canRead = !!(S.info?.windows && !S.info?.cloud && !sold && live.some((p) => it.platforms[p].url));
+  if (changedPart("i-vcheck", [canRead, it.statsCheck])) {
+    const c = it.statsCheck, working = c?.state === "working";
+    V.check.replaceChildren(...(!canRead ? [] : [h("div", { class: "read-row" }, working ? h("span", { class: "spin" }) : null,
+      h("span", { class: "read-msg" + (c?.state === "error" ? " bad" : "") }, c?.msg ? `${c.msg}${!working && c.at ? " · " + ago(c.at) : ""}` : "Or let the Closet open your live listings on this computer and copy the numbers."),
+      h("button", { class: "small-btn", disabled: working, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/stats/check`, {})) }, working ? "Reading…" : "Read them for me"))]));
+  }
+}
+async function saveStats(id, p, inputs) {
+  const b = { platform: p };
+  for (const inp of inputs) if (inp.value.trim() !== "") b[inp.dataset.k] = inp.value.trim();
+  const ok = await run(async () => { await api("POST", `/api/closet/items/${id}/stats`, b); return true; });
+  if (ok) { toast(`Saved the ${PLATFORM[p].name} numbers`, "ok", "✓"); inputs.forEach((i) => i.blur()); }
+}
+// views and likes are different sizes: two small charts on their own scales, never one chart with two axes
+function lineCharts(series, W) {
+  const plats = PLATFORMS.filter((p) => series[p]?.length), all = plats.flatMap((p) => series[p]);
+  const t0 = Math.min(...all.map((e) => Date.parse(e.at))), t1 = Math.max(...all.map((e) => Date.parse(e.at)));
+  const metrics = ["views", "likes"].filter((k) => all.some((e) => Number.isFinite(e[k])));
+  const two = W >= 520 && metrics.length > 1, cw = two ? Math.floor((W - 20) / 2) : W;
+  return h("div", { class: "viz-box" },
+    plats.length > 1 ? h("div", { class: "viz-legend" }, plats.map((p) => h("span", { class: "key" }, h("i", { class: `k-line v${VIZ[p]}` }), PLATFORM[p].name))) : null,
+    h("div", { class: "multi" + (two ? " two" : "") }, metrics.map((k) => oneChart(k, plats, series, cw, t0, t1))),
+    h("details", { class: "more" }, h("summary", null, "See the numbers"), h("table", { class: "viz-table" },
+      h("thead", null, h("tr", null, h("th", null, "Day"), h("th", null, "Where"), STAT_KEYS.map((k) => h("th", null, STAT_LABEL[k])))),
+      h("tbody", null, plats.flatMap((p) => series[p].map((e) => h("tr", null, h("td", null, shortDate(e.at)), h("td", null, PLATFORM[p].name), STAT_KEYS.map((k) => h("td", null, e[k] ?? "—")))))))));
+}
+function oneChart(k, plats, series, W, t0, t1) {
+  const H = 128, L = 34, R = W - 40, T = 12, B = H - 24;
+  const lines = plats.map((p) => [p, series[p].filter((e) => Number.isFinite(e[k]))]).filter(([, l]) => l.length);
+  const max = Math.max(1, ...lines.flatMap(([, l]) => l.map((e) => e[k]))), step = niceStep(max, 3), top = Math.ceil(max / step) * step;
+  const x = (iso) => (t1 === t0 ? (L + R) / 2 : L + ((Date.parse(iso) - t0) / (t1 - t0)) * (R - L)), y = (v) => B - (v / top) * (B - T);
+  const word = STAT_LABEL[k].toLowerCase();
+  const svg = svgEl("svg", { class: "viz line", viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+    "aria-label": `${STAT_LABEL[k]} over time. ` + lines.map(([p, l]) => `${PLATFORM[p].name}: ${l[0][k]} on ${shortDate(l[0].at)}, ${l.at(-1)[k]} on ${shortDate(l.at(-1).at)}.`).join(" ") });
+  for (let v = 0; v <= top + 1e-9; v += step) svg.append(svgEl("line", { class: v ? "grid" : "axis", x1: L, x2: R, y1: y(v), y2: y(v) }), svgEl("text", { class: "tick-l", x: L - 6, y: y(v) + 4, "text-anchor": "end" }, Math.round(v).toLocaleString("en-US")));
+  svg.append(svgEl("text", { class: "tick-l", x: L, y: H - 6 }, shortDate(new Date(t0).toISOString())), svgEl("text", { class: "tick-l", x: R, y: H - 6, "text-anchor": "end" }, shortDate(new Date(t1).toISOString())));
+  const cross = svgEl("line", { class: "cross", x1: L, x2: L, y1: T, y2: B, opacity: 0 });
+  svg.append(cross);
+  const ends = lines.map(([p, l]) => ({ p, x: x(l.at(-1).at), y: y(l.at(-1)[k]), v: l.at(-1)[k] }));
+  const crowded = ends.some((a, i) => ends.some((b, j) => j > i && Math.abs(a.y - b.y) < 13)); // labels that would collide: the legend and read-out carry them
+  for (const [p, l] of lines) {
+    if (l.length > 1) svg.append(svgEl("path", { class: `ln v${VIZ[p]}`, d: l.map((e, i) => `${i ? "L" : "M"}${x(e.at).toFixed(1)},${y(e[k]).toFixed(1)}`).join("") }));
+  }
+  for (const e of ends) { svg.append(svgEl("circle", { class: `end v${VIZ[e.p]}`, cx: e.x, cy: e.y, r: 4 })); if (!crowded) svg.append(svgEl("text", { class: "end-l", x: e.x + 8, y: e.y + 4 }, e.v.toLocaleString("en-US"))); }
+  // the read-out: the nearest day, every marketplace's number on it
+  const days = new Map();
+  for (const [p, l] of lines) for (const e of l) { const d = e.at.slice(0, 10); if (!days.has(d)) days.set(d, { x: x(e.at), at: e.at, rows: [] }); days.get(d).rows.push([p, e[k]]); }
+  const marks = [...days.values()], tip = h("div", { class: "viz-tip", hidden: true });
+  svg.addEventListener("pointermove", (ev) => {
+    const r = svg.getBoundingClientRect(), px = ((ev.clientX - r.left) * W) / r.width, m = marks.reduce((a, b) => (Math.abs(b.x - px) < Math.abs(a.x - px) ? b : a));
+    cross.setAttribute("x1", m.x); cross.setAttribute("x2", m.x); cross.setAttribute("opacity", 1);
+    tip.replaceChildren(h("small", null, shortDate(m.at)), ...m.rows.map(([p, v]) => h("div", null, h("i", { class: `k-line v${VIZ[p]}` }), h("b", null, v.toLocaleString("en-US")), ` ${word} · ${PLATFORM[p].name}`)));
+    tip.hidden = false; tip.style.left = Math.min(Math.max((m.x / W) * r.width, 70), r.width - 70) + "px";
+  });
+  svg.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("opacity", 0); });
+  return h("div", { class: "viz-wrap" }, h("p", { class: "viz-t" }, STAT_LABEL[k]), svg, tip);
+}
+
+// 5 · why it might not be selling: what to fix first, each with the button that fixes it; what's fine folds away
+const SEV = { high: "Matters most", medium: "Worth fixing", low: "Small thing" };
+function insChecks(it, ins, box) {
+  const P = built.parts, bad = ins.checks.filter((c) => !c.ok), good = ins.checks.filter((c) => c.ok);
+  const btn = (label, fn) => h("button", { class: "small-btn", onclick: fn }, label);
+  const fix = (f) => {
+    if (!f) return null;
+    if (f.do === "photo") return btn({ tag: "Add a tag photo", flaw: "Add a close-up" }[f.role] || "Add photos", () => pickPhotos(it.id, f.role || "item"));
+    if (f.do === "field") { const el = () => P.fields.querySelector(`[data-f="${f.field}"]`); return btn({ title: "Edit the title", description: "Edit it", measurements: "Add them" }[f.field] || "Edit", () => goDetails(el(), el())); }
+    if (f.do === "publish") return it.status === "sold" ? null : btn("Post it", () => goDetails(P.platsT));
+    if (f.do === "price") return f.price && f.price !== ins.price ? btn(`Change to ${usd(f.price)}`, () => setPrice(it, f.price)) : null;
+    if (f.do === "review") return btn("Ask AI", () => { askAI(it); built.ins.ai.el.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" }); });
+    return null; // relist: done on the marketplace itself, and the why says how
+  };
+  fill(box, 
+    bad.length ? h("ul", { class: "checks" }, bad.map((c) => h("li", { class: "chk" }, h("span", { class: "sev " + c.severity, title: SEV[c.severity] }, h("span", { class: "sr" }, SEV[c.severity] + ": ")),
+      h("div", { class: "chk-t" }, h("b", null, c.title), h("small", null, c.why)), fix(c.fix)))) : h("p", { class: "ins-empty" }, "Nothing obvious is holding it back."),
+    good.length ? h("details", { class: "more" }, h("summary", null, `${plural(good.length, "thing")} look${good.length === 1 ? "s" : ""} good`),
+      h("ul", { class: "checks ok" }, good.map((c) => h("li", { class: "chk" }, h("span", { class: "okmark", "aria-hidden": "true" }, "✓"), h("div", { class: "chk-t" }, h("b", null, c.title)))))) : null);
+}
+
+// 6 · the AI's deeper look: why it hasn't sold, a better title and price, photos to add, and the sales it found
+const IMPACT = { high: "Big difference", medium: "Some difference", low: "Small difference" };
+function insAI(it, box) {
+  const r = it.review || {}, ready = !!S.info?.ai?.ready, name = ready ? aiName(S.info?.ai?.provider) : "AI";
+  const ask = (label) => h("button", { class: "small-btn fill", disabled: !ready, onclick: () => askAI(it) }, label);
+  const signIn = ready ? null : h("div", { class: "row-btns" }, h("small", null, "Sign in with ChatGPT in Settings first."), h("button", { class: "small-btn", onclick: openSettings }, "Open Settings"));
+  if (r.state === "working") return fill(box, h("div", { class: "ai ins-ai" }, h("span", { class: "orb" }), h("p", null, `${name} is looking at the listing and similar sales: about a minute.`, h("small", null, "You can close this. It carries on, and the answer shows up here."))));
+  if (r.state === "error") return fill(box, h("p", { class: "ins-line bad" }, r.msg || "That didn't work."), h("div", { class: "row-btns" }, ask("Try again")), signIn);
+  if (r.state !== "done") return fill(box, h("p", { class: "ins-line" }, `${name} looks at your photos, words, price and numbers, searches for similar sales, and says what to change. About a minute.`), h("div", { class: "row-btns" }, ask(`Ask ${name}`)), signIn);
+  const kids = [h("div", { class: "rv-head" }, h("small", null, `${r.by || name} looked ${ago(r.at)}`), ready ? h("button", { class: "txt-btn", onclick: () => askAI(it) }, "Ask again") : null)];
+  if (r.summary) kids.push(h("p", { class: "rv-sum" }, r.summary));
+  if (r.reasons?.length) kids.push(h("ul", { class: "rv-reasons" }, r.reasons.map((x) => h("li", null, h("div", { class: "rv-rt" }, h("b", null, x.title), h("span", { class: "pill imp-" + x.impact }, IMPACT[x.impact] || IMPACT.medium)),
+    x.detail ? h("small", null, x.detail) : null, x.fix ? h("p", { class: "rv-fix" }, h("b", null, "Try: "), x.fix) : null))));
+  if (r.title && r.title !== it.title) kids.push(h("div", { class: "rv-box" }, h("small", null, "A title with the words buyers search for"), h("b", null, r.title), h("button", { class: "small-btn", onclick: () => setTitle(it, r.title) }, "Use this title")));
+  if (r.price && r.price !== Number(it.price) && it.status !== "sold") kids.push(h("div", { class: "rv-box" }, h("small", null, "A price to sell in about 2 weeks"), h("b", null, usd(r.price)), r.priceWhy ? h("p", null, r.priceWhy) : null,
+    h("button", { class: "small-btn", onclick: () => setPrice(it, r.price) }, `Use ${usd(r.price)}`)));
+  if (r.photos?.length) kids.push(h("p", { class: "ins-sub" }, "Photos to add"), h("ul", { class: "rv-photos" }, r.photos.map((t) => h("li", null, t))),
+    it.status !== "sold" ? h("button", { class: "small-btn", onclick: () => { goDetails(built.parts.thumbs); const a = built.parts.thumbs.querySelector(".thumb.add"); if (a) addMenu(it, a); } }, "Add photos") : null);
+  if (r.comps?.length) kids.push(h("p", { class: "ins-sub" }, "Similar listings it found"), h("ul", { class: "comps" }, r.comps.map((c) => h("li", null, h("span", { class: "cchip" + (c.sold ? " s" : "") }, c.sold ? "Sold" : "For sale"),
+    c.url ? h("a", { class: "ctitle", href: c.url, target: "_blank", rel: "noopener noreferrer" }, c.title) : h("span", { class: "ctitle" }, c.title), c.where ? h("em", null, c.where) : null, h("b", null, usd(c.price))))));
+  fill(box, ...kids);
+}
+
+// 7 · your track record: how long your own sales took (bars, against the usual 3 weeks), and how much under the first price
+function insRecord(it, ins, box) {
+  const R = ins.record, took = (r) => (r.days < 1 ? "the same day" : `in ${plural(r.days, "day")}`), off = (r) => (r.off == null ? "" : r.off > 0 ? `, about ${r.off}% under the first price` : ", at the first price or more");
+  const cat = (CATEGORY_LABEL[it.category] || "pieces").toLowerCase();
+  const groups = [R.brand && it.brand ? [`Your ${it.brand}`, R.brand, `Your ${it.brand} pieces sold ${took(R.brand)} on average${off(R.brand)} (${R.brand.n} sold).`] : null,
+    R.category ? [`Your ${cat}`, R.category, `Your ${cat} sold ${took(R.category)} on average${off(R.category)} (${R.category.n} sold).`] : null,
+    R.all ? ["All your sales", R.all, `All your pieces sold ${took(R.all)} on average${off(R.all)} (${R.all.n} sold).`] : null].filter(Boolean);
+  if (!groups.length && R.sellThrough == null) return fill(box, h("p", { class: "ins-empty" }, "Sell a few pieces and your own numbers show up here."));
+  const mine = ins.days.listed != null ? [it.status === "sold" ? "This piece" : "This piece so far", ins.days.listed] : null;
+  const bars = [...(mine ? [mine] : []), ...groups.map(([l, r]) => [l, r.days])], max = Math.max(RULES.typical, ...bars.map(([, d]) => d)) * 1.08;
+  const kids = [];
+  if (groups.length) kids.push(h("p", { class: "ins-sub" }, "Days to sell"), h("ul", { class: "bars", role: "img", "aria-label": bars.map(([l, d]) => `${l}: ${plural(d, "day")}`).join("; ") + `. Most pieces sell within ${RULES.typical} days.` },
+    bars.map(([l, d], i) => h("li", { class: i === 0 && mine ? "me" : "" }, h("span", { class: "bl" }, l), h("span", { class: "bt" }, h("i", { style: `width:${Math.max(1.5, (d / max) * 100)}%` }), h("em", null, plural(d, "day")),
+      h("s", { style: `left:${(RULES.typical / max) * 100}%`, "aria-hidden": "true" }))))),
+    h("p", { class: "hint c" }, h("span", { class: "k-ref", "aria-hidden": "true" }), " Most pieces sell within about 3 weeks"));
+  kids.push(...groups.map(([, , t]) => h("p", { class: "ins-line" }, t)));
+  if (R.sellThrough != null) kids.push(h("p", { class: "ins-line" }, `Of what you had on sale in the last 30 days, ${R.sellThrough}% sold.`));
+  fill(box, ...kids);
+}
+
+// 8 · price history: a small step chart (the price holds until it changes) and the list, and the season
+function insHistory(it, ins, box) {
+  const Hs = ins.history, kids = [];
+  if (Hs.length >= 2) kids.push(stepChart(Hs, it.status === "sold" && it.sold?.at ? it.sold.at : new Date().toISOString(), cardW(box)));
+  if (!Hs.length) kids.push(h("p", { class: "ins-empty" }, "No price yet. Your price changes show up here."));
+  else kids.push(h("ul", { class: "hist" }, Hs.slice().reverse().slice(0, 8).map((p, i, a) => {
+    const prev = a[i + 1], ch = prev ? Math.round((p.price / prev.price - 1) * 100) : null;
+    return h("li", null, h("time", { datetime: p.at }, shortDate(p.at)), h("b", null, usd(p.price)), ch ? h("span", { class: "pill " + (ch < 0 ? "down" : "up") }, `${ch > 0 ? "+" : "−"}${Math.abs(ch)}%`) : h("small", null, prev ? "" : "First price"));
+  })));
+  if (Hs.length === 1 && it.status !== "sold") kids.push(h("p", { class: "hint c" }, `No changes since ${shortDate(Hs[0].at)}.`));
+  const S_ = ins.season;
+  if (S_) { const v = /s$/.test(S_.what) ? "sell" : "sells"; kids.push(h("p", { class: "ins-line season" }, S_.inSeason ? `In season: ${S_.what.toLowerCase()} ${v} best ${S_.best}.` : `Out of season: ${S_.what.toLowerCase()} ${v} best ${S_.best}, so expect it to take longer.`)); }
+  fill(box, ...kids);
+}
+function stepChart(Hs, endIso, W) {
+  const H = 76, L = 8, R = W - 8, T = 18, B = H - 20, t0 = Date.parse(Hs[0].at), t1 = Math.max(Date.parse(endIso), Date.parse(Hs.at(-1).at) + 1);
+  const ps = Hs.map((p) => p.price), lo = Math.min(...ps), hi = Math.max(...ps), pad = Math.max(1, (hi - lo) * 0.15);
+  const x = (t) => L + ((t - t0) / (t1 - t0)) * (R - L), y = (v) => B - ((v - (lo - pad)) / (hi - lo + 2 * pad)) * (B - T);
+  let d = "";
+  Hs.forEach((p, i) => { const px = x(Date.parse(p.at)), py = y(p.price); d += i ? `H${px.toFixed(1)}V${py.toFixed(1)}` : `M${px.toFixed(1)},${py.toFixed(1)}`; });
+  d += `H${R}`;
+  const svg = svgEl("svg", { class: "viz step", viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": "Price over time: " + Hs.map((p) => `${usd(p.price)} from ${shortDate(p.at)}`).join(", ") },
+    svgEl("line", { class: "axis", x1: L, x2: R, y1: B + 6, y2: B + 6 }), svgEl("path", { class: "ln v1", d }),
+    Hs.map((p) => svgEl("circle", { class: "end v1", cx: x(Date.parse(p.at)), cy: y(p.price), r: 4 }, svgEl("title", null, `${usd(p.price)} from ${shortDate(p.at)}`))),
+    ...spread([{ x: x(t0), y: y(Hs[0].price), text: usd(Hs[0].price) }, { x: R, y: y(Hs.at(-1).price), text: usd(Hs.at(-1).price) }], 0, W).map((l) => svgEl("text", { class: "end-l", x: l.left, y: l.y - 8 }, l.text)),
+    svgEl("text", { class: "tick-l", x: L, y: H - 2 }, shortDate(Hs[0].at)), svgEl("text", { class: "tick-l", x: R, y: H - 2, "text-anchor": "end" }, "Now"));
+  return h("div", { class: "viz-box" }, svg);
 }
 
 // ------------------------------------------------------------------ post it yourself, by copy & paste (Vinted, or any marketplace by hand)
@@ -883,7 +1314,8 @@ function route() {
   let m;
   if ((m = hs.match(/^#item\/(it_[a-f0-9]+)\/kit\/(depop|grailed|vinted)$/)) && has(m[1])) { if (!(ui.sheet === "kit" && ui.open === m[1] && ui.kit === m[2])) openKit(m[1], m[2]); }
   else if ((m = hs.match(/^#item\/(it_[a-f0-9]+)\/sold$/)) && has(m[1])) { const it = S.items.find((i) => i.id === m[1]); if (it.status === "sold") openItem(it.id); else if (ui.sheet !== "sold") soldSheet(it); }
-  else if ((m = hs.match(/^#item\/(it_[a-f0-9]+)$/)) && has(m[1])) { if (ui.open !== m[1] || ui.sheet !== "item") openItem(m[1]); }
+  else if ((m = hs.match(/^#item\/(it_[a-f0-9]+)\/insights$/)) && has(m[1])) { if (ui.open !== m[1] || ui.sheet !== "item") openItem(m[1], "insights"); else setTab("insights"); }
+  else if ((m = hs.match(/^#item\/(it_[a-f0-9]+)$/)) && has(m[1])) { if (ui.open !== m[1] || ui.sheet !== "item") openItem(m[1], "details"); else setTab("details"); }
   else if (hs === "#settings") { if (ui.sheet !== "settings") openSettings(); }
   else if (!sheet.hidden) closeSheet(true); // Back past the sheet, or the address cleared
 }
@@ -893,6 +1325,8 @@ $("#q").addEventListener("input", (e) => { ui.q = e.target.value.trim(); renderG
 const bar = $("#bar"), controls = $(".controls");
 addEventListener("scroll", () => { const y = scrollY; bar.classList.toggle("scrolled", y > 40); controls.classList.toggle("stuck", controls.getBoundingClientRect().top <= bar.offsetHeight + 1); }, { passive: true });
 addEventListener("resize", movePill);
+// the Insights charts are drawn to their card's width: redraw them when it changes
+let rz = null; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (ui.sheet === "item" && ui.tab === "insights" && built) patchItem(); }, 150); });
 $("#today").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
 
 // first paint from a plain GET (fast), then live

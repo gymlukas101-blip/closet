@@ -139,6 +139,7 @@ const REVIEW = { summary: "Priced over the going rate.", reasons: [{ title: "Pri
   ok(applyEdit(blankItem({ id: "a", serial: "CL-26-0001", at: AT }), { price: 30 }, AT).item.prices.length === 1, "an edited price is remembered");
 
   ok(cutPrice(60, 0.1) === 54 && cutPrice(150, 0.1) === 135 && cutPrice(45, 0.1) === 40 && cutPrice(1, 0.1) === null, "a 10% cut rounds down, never short of 10%");
+  ok(insights({ ...blankItem({ id: "m", serial: "CL-26-0001" }), price: 80, estimate: { comps: [{ title: "a", price: 54, sold: true }, { title: "b", price: 55, sold: true }] } }).market.soldMedian === 55, "the going rate is in whole dollars");
   ok(median([5, 1, 3]) === 3 && median([1, 2, 3, 4]) === 2.5 && median([]) === null, "median");
   const be = breakEven({ cost: 40 }, ["grailed"]);
   ok(netOf("grailed", be) >= 40 && netOf("grailed", be - 1) < 40, "break-even: the lowest price that pays back what you paid on Grailed");

@@ -6,6 +6,7 @@ import { PLATFORMS, PLATFORM, netOf, roleOf, roundPrice, fold } from "./logic.js
 
 const DAY = 86400e3;
 const money = (n) => Math.round(n * 100) / 100;
+const whole = (n) => (Number.isFinite(n) && n > 0 ? Math.round(n) : null);
 const daysSince = (iso, now) => (iso && Number.isFinite(Date.parse(iso)) ? Math.max(0, Math.floor((now - Date.parse(iso)) / DAY)) : null);
 export function median(list) {
   const b = list.map(Number).filter((x) => Number.isFinite(x) && x > 0).sort((x, y) => x - y);
@@ -97,7 +98,8 @@ export function insights(it, { now = Date.now(), items = [] } = {}) {
   const soldPrices = comps.filter((c) => c.sold).map((c) => Number(c.price)), askPrices = comps.filter((c) => !c.sold).map((c) => Number(c.price));
   const price = Number(it.price) > 0 ? Number(it.price) : null;
   const market = {
-    soldMedian: median(soldPrices) ?? (it.estimate?.mid || null), askMedian: median(askPrices),
+    // whole dollars: the tab says "sold for about $55", never "$54.5"
+    soldMedian: whole(median(soldPrices) ?? (it.estimate?.mid || null)), askMedian: whole(median(askPrices)),
     low: it.estimate?.low ?? (soldPrices.length ? Math.min(...soldPrices) : null), high: it.estimate?.high ?? (soldPrices.length ? Math.max(...soldPrices) : null),
     soldCount: soldPrices.length, askCount: askPrices.length, from: it.review?.comps?.length ? "review" : it.estimate ? "estimate" : null,
   };
@@ -147,7 +149,7 @@ function suggest({ it, price, days, stage, engagement, market, floor, live, sold
   // priced well over what similar pieces sold for: say so at once, whatever the day
   if (mkt && price > mkt * RULES.overComps && days.listed >= 3)
     return drop(Math.min(0.3, 1 - (mkt * 1.05) / price), "Priced above similar sold pieces", `Similar pieces sold for about $${mkt}; yours is $${price}.`);
-  if (stage === "fresh") return { action: "hold", title: "Give it time", why: `It's been listed ${days.listed} day${days.listed === 1 ? "" : "s"}. Most attention comes in the first two weeks; resellers wait about ${RULES.hold} days before a first cut.` };
+  if (stage === "fresh") return { action: "hold", title: "Give it time", why: `${days.listed ? `It's been listed ${days.listed} day${days.listed === 1 ? "" : "s"}` : "It went up today"}. Most attention comes in the first two weeks; resellers wait about ${RULES.hold} days before a first cut.` };
   // liked but not bought: an offer to the people who liked it, before a public cut
   if (engagement.likes >= RULES.likesForOffer && !(engagement.offers > 0) && days.listed >= 7 && days.listed < RULES.slow) {
     const op = clamp(cutPrice(price, RULES.offer) || 0);
@@ -246,7 +248,8 @@ function trackRecord(it, items, now) {
   const cat = done.filter((x) => x.category === it.category);
   const listedNow = items.filter((x) => x.status === "listed").length;
   const month = items.filter((x) => x.status === "sold" && x.sold?.at && now - Date.parse(x.sold.at) < 30 * DAY).length;
-  return { all: group(done), brand: group(brand), category: group(cat), sellThrough: listedNow + month ? Math.round((month / (listedNow + month)) * 100) : null };
+  // sell-through only once there's something to measure (a sale, or three pieces up): "0% sold" of one piece says nothing
+  return { all: group(done), brand: group(brand), category: group(cat), sellThrough: month || listedNow >= 3 ? Math.round((month / (listedNow + month)) * 100) : null };
 }
 
 // ------------------------------------------------------------------ the AI's deeper look
