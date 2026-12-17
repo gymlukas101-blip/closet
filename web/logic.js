@@ -275,8 +275,10 @@ export function markSold(item, where, price, at = new Date().toISOString(), note
     const s = it.platforms[pl];
     if (pl === where) { s.state = "sold"; s.at = at; s.msg = ""; continue; }
     if (["live", "review", "posting", "queued", "error", "needs"].includes(s.state)) {
+      // "review": the copy & paste screen was opened, so it may have been posted there: ask, to never sell it twice
+      const maybe = s.state === "review" && !s.url && !s.ref;
       s.state = s.url || s.ref || ["live", "review", "posting"].includes(s.state) ? "delist" : "off";
-      s.at = at; s.msg = s.state === "delist" ? `Sold on ${PLATFORM[where]?.name || where}` : "";
+      s.at = at; s.msg = s.state === "delist" ? (maybe ? `Sold on ${PLATFORM[where]?.name || where}. If you posted it here, take it down; if you never did, just press It's down.` : `Sold on ${PLATFORM[where]?.name || where}`) : "";
     }
   }
   it.log.push({ at, what: `Sold on ${PLATFORM[where]?.name || where}${p ? ` for $${p % 1 ? p.toFixed(2) : p}` : ""}${note ? ` (${note})` : ""}` });
@@ -293,7 +295,7 @@ export function unmarkSold(item, at = new Date().toISOString()) {
     const s = it.platforms[pl], b = before?.platforms?.[pl];
     const setBySale = pl === where ? s.state === "sold" : ["delist", "off"].includes(s.state);
     if (!setBySale) continue;
-    if (b) { s.state = b.state; s.msg = b.msg || ""; }
+    if (b) { s.state = ["queued", "posting"].includes(b.state) ? "off" : b.state; s.msg = ["queued", "posting"].includes(b.state) ? "" : b.msg || ""; } // a post that was waiting was dropped by the sale: Post again
     else { s.state = s.url ? "live" : "off"; s.msg = ""; } // sold before undo existed: a listing with a link is live again
     s.at = at;
   }
@@ -357,10 +359,17 @@ export const fold = (s) => String(s ?? "").toLowerCase().normalize("NFD").replac
 export function matches(it, q, filter = "all") {
   if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state) || it.platforms[p].priceDue != null))) return false;
   if (!q) return true;
-  const hay = " " + fold([it.serial, it.title, it.brand, it.size, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era,
-    it.description, ...(it.tags || [])].join(" ")) + " ";
-  // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s")
-  return fold(q).split(" ").filter(Boolean).every((w) => hay.includes(w) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
+  const rest = [it.title, it.brand, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era, it.description, ...(it.tags || [])];
+  const hay = " " + fold([it.serial, it.size, ...rest].join(" ")) + " ", size = " " + fold(it.size) + " ", words = " " + fold([it.size, ...rest].join(" ")) + " ";
+  // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s").
+  // Short ones are told apart, or "L" would find every serial number ("CL-…"): a number is a size or a year, found
+  // where no other digit touches it ("32" in "32x34", "W32 L34", not in "132"); one letter is a size ("L", "M"); two
+  // letters are a size ("XL") or the start of a word ("le" on the way to "Levi's").
+  const short = (w) => /^\d+$/.test(w) ? new RegExp(`(^|\\D)${w}(\\D|$)`).test(words)
+    : w.length === 1 ? (alone ? size : words).includes(" " + w + " ") : size.includes(" " + w + " ") || hay.includes(" " + w);
+  const fq = fold(q), alone = !fq.includes(" "); // a letter by itself is a size; inside a longer search ("t-shirt", "h&m", "j.crew") it is a word
+  if (fq.length > 2 && (fold(it.serial).includes(fq) || words.includes(" " + fq + " "))) return true; // a serial number, whole or in part; or the exact words
+  return fq.split(" ").filter(Boolean).every((w) => (w.length <= 2 ? short(w) : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
 }
 
 // ------------------------------------------------------------------ sale e-mails

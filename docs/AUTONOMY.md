@@ -53,9 +53,11 @@ These built-in features do work the Closet would otherwise need a bot for. Insig
    of comps. eBay's sold data (Marketplace Insights) is limited release and usually refused to individuals.
 4. **Taking listings down by itself.** Done (2026-12-17): the helper's `delist` mode, 10 minutes after a sale, one
    at a time. Its Delete and confirm buttons are guesses until tried on the real pages.
-5. **Background removal under an MIT licence.** The current remover is AGPL-3.0, so the Closet's source must go with
-   it, which it already does. BiRefNet-lite (MIT) running through transformers.js would remove that duty, and it
-   handles clothing well. It could not be tested here: the model's host isn't reachable from this machine.
+5. **A second background remover.** Done (2026-12-17): BiRefNet-lite (MIT, 224 MB, from rembg's GitHub release,
+   checked against its SHA-256) downloads by itself after the first engine, on computers with 12 GB of memory or
+   more. It runs only when the first cut-out looks wrong, in its own short process (about 6 GB for 20-25 s), and its
+   result is kept only when it's cleaner. The first remover is still IMG.LY's (AGPL-3.0), so the Closet's source must
+   still go with it, which it does.
 6. **Fashion tagging and duplicate photos.** Marqo-FashionSigLIP (Apache-2.0) could pre-fill category, colour and
    pattern for free and find duplicates. sharp-phash could find repeat photos.
 7. **E-mail**: switching mailparser (maintenance mode) for postal-mime would make little difference to you.

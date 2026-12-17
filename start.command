@@ -8,4 +8,4 @@ if [ ! -d node_modules ]; then
   npx playwright install chromium
 fi
 ( sleep 2; open http://localhost:5190 2>/dev/null || xdg-open http://localhost:5190 2>/dev/null ) &
-exec node server/main.js
+exec node server/launch.js

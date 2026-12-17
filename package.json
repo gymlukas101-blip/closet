@@ -6,8 +6,8 @@
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
-    "start": "node server/main.js",
-    "test": "node tests/closet.mjs && node tests/openai.mjs && node tests/logos.mjs",
+    "start": "node server/launch.js",
+    "test": "node tests/closet.mjs && node tests/openai.mjs && node tests/logos.mjs && node tests/update.mjs",
     "browser": "playwright install chromium"
   },
   "dependencies": {

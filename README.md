@@ -15,22 +15,36 @@ It runs on your own computer: a small Node server and a web page, with your phon
    Or from a terminal: `npm install`, then `npm start`. The browser the Closet posts with is set up by itself the
    first time it's needed (Settings shows its progress).
 
-## Updates and working together
+## Updates happen by themselves
 
-The Closet's code lives in a private GitHub repository, so improvements from either of you reach the other.
+There is nothing to press. Once an hour the Closet asks GitHub whether there is a newer version. When there is, it:
 
-**Once:**
-1. Make a free account at github.com and accept the invitation to the `closet` repository (it comes by e-mail).
-2. Install [GitHub Desktop](https://desktop.github.com) (it includes git), sign in, then **File › Clone repository**
-   and pick `closet`.
-3. Start the Closet from that folder (start.cmd or start.command). If you used a zip copy before, nothing is lost:
-   your clothes, photos and sign-ins live outside the code folder (see "Your data").
+1. downloads it next to the code and checks it (every file reads correctly, and the new version starts on a spare
+   port with an empty data folder);
+2. saves a copy of your inventory file and your keys in `backups/` in your data folder;
+3. waits until nothing is running (no post, no background removal, no sign-in window);
+4. swaps the code and starts again. The page reloads itself and says "The Closet updated itself".
 
-**To get updates:** in GitHub Desktop press **Fetch origin**, then **Pull origin**. Close the Closet's window and
-start it again.
+If a new version stops within its first half minute, the old one is put back and that version is not tried again.
+Your clothes, photos, analytics, settings and sign-ins live in their own folder (see "Your data"); an update never
+writes there. **Settings › Updates** shows the version, when it last checked, and a **Check now** button.
 
-**To share your own changes:** edit, then in GitHub Desktop write a short summary, press **Commit**, then **Push
-origin**. For bigger changes, make a branch first (**Branch › New branch**) and merge it once it works.
+This needs the Closet to be started with **start.cmd** / **start.command** (or `npm start`), which is the normal way.
+
+**While the repository is private** GitHub only answers someone who is allowed to read it. Either make the
+repository public, or put a read-only GitHub token in the data folder's `config.json` as `"updateToken": "..."`.
+`CLOSET_NO_UPDATE=1` turns updates off.
+
+## Working on the code together
+
+A change either of you pushes to the `main` branch on GitHub reaches the other's Closet within the hour, by itself.
+
+To change the code yourself: make a free account at github.com, accept the invitation to the `closet` repository,
+install [GitHub Desktop](https://desktop.github.com) (it includes git), then **File › Clone repository** and pick
+`closet`. Start the Closet from that folder. Edit, write a short summary in GitHub Desktop, press **Commit**, then
+**Push origin**. For bigger changes, make a branch first (**Branch › New branch**) and merge it once it works.
+A cloned copy updates itself too (a plain `git pull`), but only while it has no unsaved changes of its own, so
+your work in progress is never overwritten.
 
 ## Set up (Settings, the gear at the top right)
 
@@ -39,7 +53,7 @@ origin**. For bigger changes, make a branch first (**Branch › New branch**) an
 | **ChatGPT or Claude** | Fills in listings and researches prices | Press **Continue with ChatGPT** on the computer the Closet runs on, or **Connect Claude** (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent. For an e-mail provider the Closet doesn't know, a **Mail server** box appears: ask your provider for its IMAP server name |
-| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
+| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. It closes by itself once you're in. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
 
 ## Signing in, once
@@ -259,6 +273,11 @@ The sign-in buttons show the OpenAI and Claude marks unaltered (from [LobeHub Ic
 MIT; `AI_LOGOS` in `web/brands.js`). They are OpenAI's and Anthropic's trademarks and don't mean either endorses the
 Closet.
 
+Background removal uses [IMG.LY's background-removal-node](https://github.com/imgly/background-removal-js)
+(AGPL-3.0: this source code goes with the app) and, as a second opinion, the BiRefNet-lite model
+([BiRefNet](https://github.com/ZhengPeng7/BiRefNet), MIT, as packaged by [rembg](https://github.com/danielgatis/rembg)).
+Both are downloaded on first use, not shipped in this repository.
+
 ## Your data
 
 Everything that is yours lives outside this folder, so updating the code never touches it:
@@ -268,7 +287,10 @@ Everything that is yours lives outside this folder, so updating the code never t
 - Linux: `~/.local/share/Closet`
 
 That folder holds `closet.json` (the inventory), `photos/`, `config.json` (your keys: owner-only, never shown back),
-the background-removal engine (installed on first use, about 190 MB) and the marketplace browser profiles.
+the background-removal engine (installed on first use, about 190 MB, plus a 224 MB second engine on computers with
+12 GB of memory or more) and the marketplace browser profiles.
+The inventory file is copied to `backups/` there once a day (the newest 14 are kept) and before every update. If the
+file is ever unreadable, the Closet sets it aside and opens the newest backup instead of starting empty.
 **Settings › Export everything as a spreadsheet** gives you a CSV of every item.
 
 The phone link holds a private key: only your own devices should have it. A device without it gets nothing. Lost a
@@ -283,6 +305,8 @@ this computer only, start with `CLOSET_PHONE=off`.
 | `CLOSET_HOME` | see "Your data" | Keep your data in another folder |
 | `CLOSET_PHONE` | on | `off`: answer this computer only |
 | `CLOSET_BROWSER` | Chrome, else Playwright's Chromium | A Chromium to post with |
+| `CLOSET_NO_UPDATE` | off | `1`: never update by itself |
+| `CLOSET_REPO` | `gymlukas101-blip/closet` | The GitHub repository updates come from |
 | `CLOSET_SIGNIN_PORT` | 5191 | The port OpenAI's sign-in comes back to (on 127.0.0.1) |
 
 ## For developers
@@ -295,7 +319,8 @@ server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom,
 server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
 server/logos.js      brand and marketplace logos (web/brands.js lists them)
 server/ai.js         fills in the listing from the photos with a web price search: ChatGPT, else OpenAI, else Claude
-server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use
+server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use; a
+                     doubtful cut-out gets a second opinion from BiRefNet-lite (server/cutout2.mjs, 12 GB+ computers)
 server/mail.js       sale e-mails over IMAP
 server/post.mjs      the posting helper (Playwright, your signed-in browser profile); also reads a listing's numbers
 server/mcp.js        the Closet as an MCP server for Claude (stdio, no dependencies)

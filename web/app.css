@@ -651,3 +651,36 @@ dialog.gate[open] .gate-card { animation: gate-in .45s var(--spring); }
 @keyframes gate-in { from { opacity: 0; transform: translateY(18px) scale(.96); } }
 @keyframes gate-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { dialog.gate[open] .gate-card, dialog.gate::backdrop, .ck-steps { animation: none; } }
+
+/* ------------------------------------------------------------------ you: the avatar by the title, and the day's hello */
+.hero { position: relative; }
+.me { position: absolute; right: 0; top: 0; width: 64px; height: 76px; padding: 0; border-radius: 22px; transition: transform .5s var(--spring), opacity .2s; -webkit-tap-highlight-color: transparent; }
+.me:hover { transform: scale(1.08) rotate(-2deg); } .me:active { transform: scale(.94); transition-duration: .12s; }
+.me.away { opacity: 0; }
+.me .memo { display: block; width: 64px; height: 76px; filter: drop-shadow(0 6px 10px rgba(0,0,0,.14)); }
+.memo { overflow: visible; }
+.hello:focus { outline: none; }
+.hello { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px; text-align: center; cursor: default;
+  background: color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: blur(34px) saturate(180%); backdrop-filter: blur(34px) saturate(180%);
+  animation: hello-bg .5s var(--ease) both; }
+.hello-in { display: flex; flex-direction: column; align-items: center; max-width: min(620px, 100%); min-width: 0; margin-top: -4vh; }
+.hello-av { position: relative; animation: hello-pop .95s cubic-bezier(.2, 1.35, .35, 1) both; }
+.hello-av .memo { position: relative; filter: drop-shadow(0 22px 34px rgba(0,0,0,.2)); width: min(220px, 52vw); height: auto; }
+.hello-glow { position: absolute; inset: 6% -18% -6%; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--blue) 30%, transparent), transparent 72%); filter: blur(18px); animation: hello-glow 3.6s ease-in-out infinite alternate; }
+.hello-t { max-width: 100%; overflow-wrap: anywhere; margin: 22px 0 0; font-size: clamp(34px, 7.2vw, 60px); font-weight: 700; letter-spacing: -.04em; line-height: 1.05; }
+.hello-t span, .hello-p, .hello-go { display: inline-block; opacity: 0; animation: hello-word .9s var(--spring) both; animation-delay: calc(380ms + var(--i, 0) * 110ms); }
+.hello-name { background: linear-gradient(100deg, #0a84ff, #5e5ce6 45%, #bf5af2 75%, #ff375f); -webkit-background-clip: text; background-clip: text; color: transparent; padding-right: .06em; }
+.hello-p { display: block; margin: 12px 0 0; font-size: clamp(17px, 2.6vw, 21px); font-weight: 500; letter-spacing: -.01em; color: var(--label2); }
+.hello-go { margin-top: 26px; padding: 11px 24px; border-radius: 99px; font-size: 17px; font-weight: 600; color: #fff; background: var(--blue); box-shadow: 0 8px 22px color-mix(in srgb, var(--blue) 35%, transparent); transition: transform .3s var(--spring); }
+.hello-go:hover { transform: scale(1.05); } .hello-go:active { transform: scale(.95); }
+.hello.out { animation: hello-out .5s var(--ease) both; pointer-events: none; }
+.hello.out .hello-t, .hello.out .hello-p, .hello.out .hello-go, .hello.out .hello-glow { transition: opacity .25s, transform .4s var(--ease); opacity: 0 !important; transform: translateY(-10px); animation: none; }
+.hello.out .hello-av { animation: none; }
+@keyframes hello-bg { from { opacity: 0; -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0); } }
+@keyframes hello-out { to { background: transparent; -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0); } }
+@keyframes hello-pop { from { opacity: 0; transform: translateY(70px) scale(.55); } 55% { opacity: 1; } }
+@keyframes hello-word { from { opacity: 0; transform: translateY(18px) scale(.96); filter: blur(10px); } to { opacity: 1; transform: none; filter: blur(0); } }
+@keyframes hello-glow { from { opacity: .55; transform: scale(.94); } to { opacity: 1; transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { .hello, .hello-av, .hello-t span, .hello-p, .hello-go, .hello-glow { animation: none !important; opacity: 1; } }
+
+@media (max-width: 520px) { .me, .me .memo { width: 52px; height: 62px; } }

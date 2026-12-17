@@ -3,3 +3,5 @@ node_modules
 data/
 config.json
 *.log
+# a downloaded update being checked, and the code from before the last one (server/update.js)
+.update/

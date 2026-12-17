@@ -1,8 +1,9 @@
 // 👕 Closet site. Talks to server/closet.js; shared rules in web/logic.js.
 // Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
-import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
+import { postingPhotos, PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
+import { createAvatar, greet } from "./avatar.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -53,7 +54,7 @@ function platMark(p, cls = "plogo") {
   return tile;
 }
 
-const usd = (n, d = 0) => n == null || !Number.isFinite(Number(n)) ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const usd = (n, d) => { if (n == null || !Number.isFinite(Number(n))) return "—"; d ??= Math.abs(Number(n) * 100 - Math.round(Number(n)) * 100) < 0.5 ? 0 : 2; return "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const ago = (iso) => { if (!iso) return ""; const s = (Date.now() - Date.parse(iso)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return Math.round(s / 3600) + " h ago"; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
 const photoUrl = (p, kind = "auto") => { if (!p) return ""; const v = p.v ? `?v=${p.v}` : ""; if (kind === "raw" || (kind === "auto" && p.cut !== true)) return `/api/closet/photo/${p.id}.jpg`; return `/api/closet/photo/${p.id}-cut.png${v}`; };
 
@@ -74,8 +75,67 @@ function connectLive() {
   live.es?.close();
   const es = new EventSource("/api/closet/events");
   live.es = es;
-  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); });
+  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); freshCode(); hello(); });
   es.onerror = () => { /* the browser reconnects by itself (retry: 2000) */ };
+}
+// ------------------------------------------------------------------ you: the avatar by the title, and the day's hello
+// The owner's avatar (web/avatar.js) sits by the title: it blinks, follows the pointer, waves when pressed and
+// cheers a sale. On the first open of each day it greets you full-screen with a line about the closet.
+const ownerName = () => (localStorage.getItem("closet-owner") ?? "Abhi").trim();
+let me = null;
+function mountMe() {
+  const slot = $("#me"); if (!slot || me) return;
+  me = createAvatar({ size: 64 }); slot.append(me.el);
+  slot.addEventListener("click", () => { me.play([["wow", 300], ["happy", 1300], ["wink", 800]]); me.wave(1700); });
+  slot.addEventListener("dblclick", () => hello(true));
+  slot.addEventListener("landed", () => { slot.classList.remove("away"); me.play([["happy", 900]]); });
+  addEventListener("pointermove", (e) => { const r = slot.getBoundingClientRect(); me.look((e.clientX - (r.left + 32)) / (innerWidth / 2), (e.clientY - (r.top + 32)) / (innerHeight / 2)); }, { passive: true });
+}
+function helloLine() {
+  const live = S.items.filter((i) => i.status === "listed").length, week = S.items.filter((i) => i.status === "sold" && i.sold?.at && Date.now() - Date.parse(i.sold.at) < 7 * 864e5);
+  const made = week.reduce((a, i) => a + (Number(i.sold.price) || 0), 0), n = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
+  if (!S.items.length) return "Your closet is ready. Add your first piece.";
+  const mine = S.items.filter((i) => i.status !== "sold").length;
+  const parts = [live ? `${n(live, "piece")} listed` : `${n(mine, "piece")} in your closet`];
+  if (week.length) parts.push(`${week.length} sold this week${made ? " for " + usd(made, 0) : ""}`);
+  return parts.join(" · ") + ".";
+}
+function hello(force = false) {
+  mountMe();
+  const day = new Date().toDateString();
+  if (!force && (ui.helloDay === day || localStorage.getItem("closet-hello") === day)) return;
+  ui.helloDay = day;
+  if (!force && (location.hash || ui.sheet || document.querySelector("dialog[open]"))) return; // opened straight to an item (a scanned label): no hello over it
+  try { localStorage.setItem("closet-hello", day); } catch {}
+  $("#me").classList.add("away");
+  greet({ name: ownerName(), line: helloLine(), dock: $("#me") }) || $("#me").classList.remove("away");
+}
+
+// The Closet updates itself (server/update.js). When the server comes back as a newer version, the page loads the
+// new code by itself too: at once when nothing is open, else as soon as the open sheet is closed.
+function freshCode() {
+  const a = S.info?.app; if (!a?.boot) return;
+  if (!ui.boot) { // this page's first look: remember which start of the server it belongs to
+    ui.boot = a.boot; ui.ver = a.version || "";
+    const was = sessionStorage.getItem("closet-was");
+    if (was !== null) { sessionStorage.removeItem("closet-was"); if (was !== ui.ver) setTimeout(() => toast("The Closet updated itself", "ok", "✓"), 600); }
+    return;
+  }
+  // the server started again (an update): load its code, unless something is open; then as soon as it's closed
+  // …and not under someone's typing or in the middle of a search (the timer below tries again)
+  if (a.boot !== ui.boot && !ui.sheet && !ui.q && !document.activeElement?.matches?.("input, textarea, select") && !document.querySelector("dialog[open], .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
+}
+setInterval(freshCode, 4000);
+const sinceTxt = (iso) => { if (!iso) return "not yet"; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+function updateRows() {
+  const a = S.info?.app; if (!a) return [];
+  const line = { checking: "Looking for a newer version…", updating: a.msg || "Updating…", restarting: "Updated. Starting again…", waiting: a.msg, error: a.msg, yours: a.msg, ready: a.msg, off: a.msg || "Updates are off on this computer." }[a.state]
+    || (a.msg || `Up to date${a.version ? " · version " + a.version : ""}`);
+  const btn = h("button", { class: "small-btn", disabled: ["checking", "updating", "restarting"].includes(a.state), onclick: () => run(async () => { btn.disabled = true; btn.textContent = "Looking…"; const r = await api("POST", "/api/update"); if (r.update?.state === "current") toast("You have the newest version", "ok", "✓"); }) }, "Check now");
+  return [h("p", { class: "group-t" }, "Updates"),
+    h("div", { class: "group" }, h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, a.auto ? "The Closet updates itself" : "Updates",
+      h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `${line}.${a.state === "off" && !a.checkedAt ? "" : ` Checked ${sinceTxt(a.checkedAt)}.`}`.replace("..", ".").replace("….", "…"), a.last?.state === "updated" ? ` Last updated ${sinceTxt(a.last.at)}.` : "")), btn)),
+    h("p", { class: "hint" }, (a.auto ? "New versions come in by themselves, about once an hour, while nothing is running. " : "") + "Your clothes, photos, numbers and sign-ins stay exactly as they are through an update: they live in their own folder, and a copy of the inventory file is saved before each one.")];
 }
 async function loadConnect() {
   try { connect = await (await fetch("/api/settings")).json(); } catch { connect = {}; }
@@ -90,6 +150,7 @@ function announce(prev, next) {
   const old = new Map(prev.items.map((i) => [i.id, i]));
   for (const it of next.items) {
     const o = old.get(it.id); if (!o) continue;
+    if (o.status !== "sold" && it.status === "sold") me?.play([["wow", 450], ["laugh", 1500], ["proud", 1100]]);
     if (o.status !== "sold" && it.status === "sold") toast(`Sold on ${PLATFORM[it.sold?.where]?.name || "elsewhere"} · ${it.title || it.serial}`, "ok", "💸");
     for (const p of PLATFORMS) if (o.platforms[p].state !== "live" && it.platforms[p].state === "live") toast(`Live on ${PLATFORM[p].name}`, "ok", "✓");
     if (o.ai?.state === "working" && it.ai?.state === "done") toast(`Filled in by ${it.ai.by || "AI"}`, "ok", "✦");
@@ -121,7 +182,7 @@ function render() {
 }
 function renderStats() {
   const t = S.totals || {};
-  const cells = [["Items", t.all ?? 0, `${t.listed ?? 0} listed`], ["Listed value", usd(t.listedValue), "at your prices"], ["Sold this month", usd(t.month), `after fees · ${t.sold ?? 0} sold in all`], ["Profit", usd(t.profit), "after fees and what you paid", t.profit > 0]];
+  const cells = [["Items", t.all ?? 0, `${t.listed ?? 0} listed`], ["Listed value", usd(t.listedValue, 0), "at your prices"], ["Sold this month", usd(t.month, 0), `after fees · ${t.sold ?? 0} sold in all`], ["Profit", usd(t.profit, 0), "after fees and what you paid", t.profit > 0]];
   const box = $("#stats");
   box.hidden = !S.items.length; // an empty closet: four zeros say nothing, and the first-run card goes first
   if (box.children.length !== cells.length) box.replaceChildren(...cells.map(([k], i) => h("div", { class: "stat", style: `--i:${i}` }, h("small", null, k), h("b", null, ""), h("i", null, ""))));
@@ -248,7 +309,7 @@ function renderGrid(reflow = false) {
   empty.hidden = list.length > 0;
   controls.hidden = !S.items.length; // nothing to filter or search yet
   if (!list.length) empty.replaceChildren(...(S.items.length ? [h("h2", null, "Nothing here"), h("p", null, ui.q ? `No match for “${ui.q}”${ui.filter !== "all" ? ` in ${FILTERS.find(([f]) => f === ui.filter)[1]}` : ""}.` : "No items in this view."),
-      ui.filter !== "all" ? h("button", { class: "small-btn", onclick: () => setFilter("all") }, "Show all items") : null]
+      ...(ui.filter !== "all" ? [h("button", { class: "small-btn", onclick: () => setFilter("all") }, "Show all items")] : [])]
     : [h("span", { class: "big" }, "👕"), h("h2", null, "Your closet is empty"), h("p", null, `${tapWord} Add item and ${touch ? "take a photo" : "choose photos"} of a piece. The background, title, brand, origin and a price come in by themselves.`)]));
 }
 function card(it) {
@@ -348,7 +409,7 @@ function closeSheet(fromHistory = false) {
   if (!fromHistory && depth()) { ui.closing = true; history.go(-depth()); setTimeout(() => { if (ui.closing && !sheet.hidden) { ui.closing = false; closeSheet(true); } }, 600); return; }
   ui.closing = true;
   if (!fromHistory && location.hash) history.replaceState(null, "", location.pathname + location.search);
-  ui.sheet = null; ui.open = null; flushPhotoRemovals();
+  ui.sheet = null; ui.open = null; flushPhotoRemovals(); setTimeout(freshCode, 500);
   const done = () => { sheet.hidden = true; scrim.hidden = true; body.replaceChildren(); document.body.style.overflow = ""; sheet.style.transform = ""; ui.closing = false; opener?.focus?.({ preventScroll: true }); };
   if (reduced) return done();
   sheet.classList.add("out"); scrim.classList.add("out");
@@ -357,7 +418,7 @@ function closeSheet(fromHistory = false) {
 scrim.onclick = () => closeSheet();
 addEventListener("keydown", (e) => {
   if (sheet.hidden) return;
-  if (e.key === "Escape") { e.preventDefault(); if (body.querySelector(".ph-menu")) return closePhotoMenu(); closeSheet(); return; }
+  if (e.key === "Escape") { if (document.querySelector("dialog[open]")) return; /* the pop-up closes itself */ e.preventDefault(); if (body.querySelector(".ph-menu")) return closePhotoMenu(); closeSheet(); return; }
   // Tab stays inside the open sheet
   if (e.key === "Tab") {
     const f = [...sheet.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && !x.hidden && x.offsetParent !== null);
@@ -447,6 +508,8 @@ function patchItem(first = false) {
 
 // photos the user just removed: hidden at once, deleted for good after a few seconds unless Undo is pressed
 const removing = new Map(); // photo id → { itemId, timer }
+// leaving or reloading the page: removals still waiting for Undo go through now
+addEventListener("pagehide", () => { for (const [pid, r] of removing) { clearTimeout(r.timer); fetch(`/api/closet/items/${r.itemId}/photos/${pid}`, { method: "DELETE", keepalive: true }).catch(() => {}); } removing.clear(); });
 function flushPhotoRemovals() { for (const [pid, r] of removing) { clearTimeout(r.timer); api("DELETE", `/api/closet/items/${r.itemId}/photos/${pid}`, undefined).catch(() => {}); } removing.clear(); }
 const shownPhotos = (it) => orderedPhotos(it).filter((p) => !removing.has(p.id));
 // what a photo can show: the + menu, the photo menu and the hints use these words
@@ -601,10 +664,14 @@ const F = [
   ["condition", "Condition", "select", CONDITIONS.map((c) => [c, CONDITION_LABEL[c]])], ["color", "Colour", "text"], ["material", "Material", "text"], ["origin", "Made in", "text"],
   ["gender", "For", "select", GENDERS.map((g) => [g, GENDER_LABEL[g]])], ["era", "Decade", "text", null, "e.g. 90s, Y2K"],
 ];
+const savingFields = new Map();
 function buildFields(it, box) {
+  // while a save is on its way, a redraw from the server (which still has the old value) leaves that field alone
   const save = async (k, v, cell) => {
+    const key = it.id + ":" + k, mark = {}; savingFields.set(key, mark);
     try { await api("PATCH", `/api/closet/items/${it.id}`, { [k]: v }); cell?.classList.add("saved"); setTimeout(() => cell?.classList.remove("saved"), 1400); }
     catch (e) { toast(e.message, "bad"); }
+    finally { setTimeout(() => { if (savingFields.get(key) === mark) savingFields.delete(key); }, 400); }
   };
   const bind = (el, k, cell, conv = (x) => x) => { el.dataset.f = k; el.addEventListener("change", () => save(k, conv(el.value), cell)); };
   // the title is one line (it wraps on screen): Enter saves it, a pasted line break becomes a space
@@ -644,7 +711,7 @@ function patchFields(it, first) {
   let d = 0;
   for (const el of box.querySelectorAll("[data-f]")) {
     const k = el.dataset.f, v = it[k] ?? "";
-    if (document.activeElement === el || el.value === String(v)) continue;
+    if (document.activeElement === el || el.value === String(v) || savingFields.has(it.id + ":" + k)) continue;
     el.value = v;
     el._count?.();
     if (fromAI && v) { const c = el.closest(".cell") || el; c.classList.remove("fill-in"); void c.offsetWidth; c.style.setProperty("--d", d++); c.classList.add("fill-in"); }
@@ -712,9 +779,10 @@ function renderPlats(it, box, actions) {
       else if (s.state === "needs" && s.need === "computer") btns.push(h("button", { class: "small-btn fill", disabled: !ready.ok, onclick: () => openKit(it.id, p) }, "Post it yourself"));
       else btns.push(h("button", { class: "small-btn", disabled: !ready.ok, onclick: () => postOne(p) }, s.state === "off" ? "Post" : "Try again"));
     }
+    if (!sold && ["error", "needs", "review"].includes(s.state) && !s.url) btns.push(h("button", { class: "txt-btn", title: `Stop asking about ${name} for this item`, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "off" })) }, "Skip"));
     if (!sold && s.state === "review" && mode === "kit") btns.push(h("button", { class: "small-btn fill", onclick: () => openKit(it.id, p) }, "Post it yourself"));
     if (s.state === "live" && s.url) btns.push(h("a", { class: "small-btn", href: s.url, target: "_blank", rel: "noreferrer" }, "View"));
-    if (s.state === "live" && s.priceDue != null && !/^Changing the price/.test(s.msg || "")) btns.push(h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", price: s.priceDue })) }, "Done"));
+    if (s.state === "live" && s.priceDue != null && !/^Changing the price/.test(s.msg || "")) btns.push(h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", price: s.priceDue })) }, "I changed it"));
     if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: async (e) => {
         // on the Closet's computer: the helper deletes it (Depop, Grailed); else it opens in the signed-in window; if
         // that can't, the link opens here
@@ -772,7 +840,7 @@ async function publishAll(it) {
   });
 }
 function soldSheet(it) {
-  let where = PLATFORMS.find((p) => it.platforms[p].state === "live") || "depop";
+  let where = PLATFORMS.find((p) => it.platforms[p].state === "live") || "elsewhere"; // never posted: it sold somewhere else
   const price = moneyInput({ value: it.price, label: "Sold for, in dollars", onSave: async () => true });
   const seg = h("div", { class: "seg-mini" }, [...PLATFORMS, "elsewhere"].map((p) => h("button", { "aria-pressed": String(p === where), onclick: (e) => { where = p; for (const b of seg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); } }, PLATFORM[p]?.name || "Elsewhere")));
   ui.open = it.id;
@@ -785,6 +853,7 @@ function soldSheet(it) {
     h("button", { class: "big-btn", onclick: async () => {
       const n = parseMoney(price.value);
       if (n === undefined) return toast(`“${price.value}” isn't a price. Type a number, like 45 or 45.50.`, "bad");
+      if (n == null) { price.focus(); return toast("Type what it sold for first", "bad"); }
       const ok = await run(async () => { await api("POST", `/api/closet/items/${it.id}/sold`, { where, price: n }); return true; });
       if (ok) backTo(it.id);
     } }, "Mark sold"));
@@ -854,7 +923,7 @@ function patchInsights(it) {
   const ins = insights(it, { now: Date.now(), items: S.items });
   if (changedPart("i-glance", [ins.stage, ins.days.listed, ins.engagement, ins.score, ins.stats, it.sold, ins.price])) insGlance(it, ins, I.glance.card);
   if (changedPart("i-todo", [ins.suggestion, ins.tips, ins.live, ins.price])) insTodo(it, ins, I.todo.card);
-  if (changedPart("i-price", [ins.comps, ins.price, ins.suggestion, ins.floor, ins.breakEven, it.floor, ins.market, it.status, cardW(I.price.card)])) insPrice(it, ins, I.price.card);
+  if (changedPart("i-price", [ins.comps, ins.price, ins.suggestion, ins.floor, ins.breakEven, it.floor, ins.market, it.status, it.soldComps, cardW(I.price.card)])) insPrice(it, ins, I.price.card);
   insViews(it, ins, I.views);
   I.checks.el.hidden = it.status === "sold"; // sold: nothing is holding it back any more
   if (changedPart("i-checks", [ins.checks, ins.price, it.status])) insChecks(it, ins, I.checks.card);
@@ -957,7 +1026,7 @@ function stripChart(it, ins, W) {
   if (band) svg.append(svgEl("rect", { class: "band", x: x(band[0]), y: Y - 18, width: x(band[1]) - x(band[0]), height: 36, rx: 8 }, svgEl("title", null, `Usual range: ${usd(band[0])} to ${usd(band[1])}`)));
   svg.append(svgEl("line", { class: "axis", x1: L, x2: R, y1: AX, y2: AX }));
   for (let v = lo; v <= hi + 1e-9; v += step) svg.append(svgEl("line", { class: "tick", x1: x(v), x2: x(v), y1: AX, y2: AX + 4 }),
-    svgEl("text", { class: "tick-l", x: x(v), y: AX + 17, "text-anchor": v === lo ? "start" : v >= hi - 1e-9 ? "end" : "middle" }, usd(v)));
+    svgEl("text", { class: "tick-l", x: x(v), y: AX + 17, "text-anchor": v === lo ? "start" : v >= hi - 1e-9 ? "end" : "middle" }, usd(v, 0)));
   if (lowest) svg.append(svgEl("line", { class: "floor", x1: x(lowest), x2: x(lowest), y1: AX - 8, y2: AX + 8 }),
     ...spread([{ x: x(lowest), text: `${lowWord} ${usd(lowest)}` }], 0, W).map((l) => svgEl("text", { class: "floor-l", x: l.left, y: H - 4 }, l.text)));
   const marks = [ins.price && { v: ins.price, cls: "yours", text: `${sold ? "Listed at" : "Yours"} ${usd(ins.price)}` }, sugg && { v: sugg, cls: "sugg", text: `${s.action === "offer" ? "Offer" : "Try"} ${usd(sugg)}` }].filter(Boolean);
@@ -1166,7 +1235,7 @@ function renderKit() {
   const it = item(); if (!it) return closeSheet();
   if (body.querySelector(".kit") && body.dataset.kit === it.id + ui.kit) return; // built; nothing a live update changes
   body.dataset.kit = it.id + ui.kit;
-  const p = ui.kit, L = listingFor(p, it, { ref: S.settings.showRef !== false }), photos = orderedPhotos(it).slice(0, PLATFORM[p].photos);
+  const p = ui.kit, L = listingFor(p, it, { ref: S.settings.showRef !== false }), photos = postingPhotos(it, PLATFORM[p].photos); // the same choice automatic posting makes: flaw and tag photos stay in
   const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
   const studio = (ph) => `/api/closet/photo/${ph.id}${ph.cut === true && ph.studio !== false ? "-studio.jpg" : ".jpg"}`;
   const savePhotos = async () => {
@@ -1218,9 +1287,9 @@ async function signInChatGPT() {
     if (c.connected && c.plan) { stopSignin(); toast(`Signed in to ChatGPT${c.email ? " as " + c.email : ""}`, "ok", "✓"); gateDone("ai"); return; }
     if ((!c.pending && c.error) || Date.now() > signin.until) { const msg = c.error || "The sign-in timed out. Try again."; stopSignin(); toast(msg, "bad"); return; }
     if (!c.pending && !c.error && !c.connected) { stopSignin(); return; } // cancelled from another tab
-    signin.timer = setTimeout(tick, 1500);
+    signin.timer = setTimeout(tick, 1000);
   };
-  signin.timer = setTimeout(tick, 1500);
+  signin.timer = setTimeout(tick, 1000);
 }
 function stopSignin() { if (!signin) return; clearTimeout(signin.timer); try { if (signin.win && !signin.win.closed) signin.win.close(); } catch {} signin = null; renderSettingsSoon(); renderGateSoon(); }
 const renderSettingsSoon = () => { if (ui.sheet === "settings") renderSettings(); };
@@ -1267,7 +1336,7 @@ function gateAI() {
     h("h2", { id: "gate-t" }, ended ? "Your ChatGPT sign-in has ended" : "You aren't signed in to an AI yet"),
     h("p", { class: "gate-p" }, ended ? `${gateWhy("")}sign in to ChatGPT again, or connect Claude. You stay signed in after that.`
       : `${gateWhy("")}the Closet needs ChatGPT or Claude. Sign in once and it stays signed in.`.replace(/^t/, "T"))];
-  out.push(signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"),
+  out.push(signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Sign in to ChatGPT in the window that opened…"),
       h("button", { class: "txt-btn", onclick: () => signin.win?.focus?.() }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
     : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"));
   out.push(h("small", { class: "siwc-foot" }, onComputer ? "Uses your ChatGPT Plus or Pro plan. No extra bill." : "ChatGPT signs in on the computer the Closet runs on. On this phone, connect Claude instead."));
@@ -1283,7 +1352,9 @@ function gateAI() {
 function claudeSteps() {
   const err = h("small", { class: "siwc-err", hidden: true });
   const input = h("input", { class: "ck-in", type: "password", placeholder: "Paste the key: sk-ant-…", autocomplete: "off", spellcheck: "false", "aria-label": "Claude API key",
-    onkeydown: (e) => { if (e.key === "Enter") save(); } });
+    onkeydown: (e) => { if (e.key === "Enter") save(); },
+    // a whole key pasted in: connect straight away, no button to find
+    oninput: () => { if (/^sk-ant-[A-Za-z0-9_-]{30,}$/.test(input.value.trim()) && !btn.disabled) save(); } });
   const btn = h("button", { class: "small-btn fill", onclick: () => save() }, "Connect");
   async function save() {
     const v = input.value.trim(); if (!v) return input.focus();
@@ -1293,9 +1364,9 @@ function claudeSteps() {
   }
   return h("div", { class: "ck-steps" },
     h("ol", null,
-      h("li", null, h("a", { href: "https://platform.claude.com/keys/api-keys", target: "_blank", rel: "noopener noreferrer" }, "Open the Claude Console ↗"), " and sign in (Google works)."),
+      h("li", null, h("a", { href: "https://platform.claude.com/keys/api-keys", target: "_blank", rel: "noopener noreferrer", onclick: () => setTimeout(() => input.focus(), 0) }, "Open the Claude Console ↗"), " and sign in (Google works)."),
       h("li", null, "Press ", h("b", null, "Create key"), ", name it Closet, and copy it."),
-      h("li", null, "Paste it here:")),
+      h("li", null, "Paste it here. It connects by itself:")),
     h("div", { class: "ck-row" }, input, btn), err,
     h("small", { class: "ck-foot" }, "Anthropic bills the key a few cents an item. On Claude Max or Ultra? Your plan may include monthly API credits: claude.ai › Settings › Billing. Why not your Claude.ai sign-in? Anthropic allows that only in its own apps, so a key is the allowed way."));
 }
@@ -1307,7 +1378,7 @@ function gateMarket(p) {
     p === "vinted" ? h("p", { class: "gate-p sm" }, "You still post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read your listings' views and likes.") : null,
     h("p", { class: "gate-p sm" }, `If ${name} asks, tick “Remember me”. Your password goes only to ${name}.`)];
   if (!S.info?.windows) kids.push(h("p", { class: "gate-p warn" }, "The window opens on the computer the Closet runs on, so sign in from there."));
-  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Finish signing in in the ${name} window on your computer, then close it.`))
+  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Sign in to ${name} in the window that opened on your computer. It closes by itself once you're in.`))
     : h("button", { class: "siwc plat", style: `--c:${PLATFORM[p].color}`, disabled: !S.info?.windows, onclick: () => run(async () => {
         gate.waiting = true; renderGate();
         try { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }
@@ -1346,7 +1417,7 @@ function aiGroup() {
   } else {
     out.push(h("div", { class: "group siwc-card" },
       h("div", { class: "siwc-top" }, h("b", null, "Let ChatGPT fill in your listings"), h("small", null, "It reads the tags, writes the title and description, and looks up what similar pieces sold for. It uses your ChatGPT Plus or Pro plan, with no API key and no extra bill.")),
-      signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
+      signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Sign in to ChatGPT in the window that opened…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
         : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"),
       h("small", { class: "siwc-foot" }, onComputer ? "Next, OpenAI's window lets you continue with Google, Apple, Microsoft or your e-mail." : "Do this once on the computer the Closet runs on. Your phone uses it after that."),
       c.error || c.broken ? h("small", { class: "siwc-err" }, c.error || "The ChatGPT sign-in has ended. Sign in again.") : null,
@@ -1421,6 +1492,9 @@ function phoneGroup() {
 }
 function renderSettings() {
   if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing
+  // what's typed but not saved yet survives the redraw (boxes are matched by their label)
+  const typed = new Map([...body.querySelectorAll("input[aria-label]:not([type=checkbox])")].filter((n) => n.value && n.value !== n.defaultValue).map((n) => [n.getAttribute("aria-label"), n.value]));
+  if (typed.size) queueMicrotask(() => { for (const n of body.querySelectorAll("input[aria-label]:not([type=checkbox])")) if (typed.has(n.getAttribute("aria-label")) && !n.value) n.value = typed.get(n.getAttribute("aria-label")); });
   const I = S.info || {}, c = I.cutout || {}, m = I.mail || {};
   const mu = h("input", { type: "email", placeholder: "you@gmail.com", autocomplete: "username", "aria-label": "E-mail address" });
   const mp = h("input", { type: "password", placeholder: "App password", autocomplete: "off", "aria-label": "App password" });
@@ -1484,8 +1558,13 @@ function renderSettings() {
       h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, "Put the serial number in listings", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `Buyers see “Ref ${I.nextSerial || "CL-26-0001"}” at the end of the description. It helps the Closet find the item from a sale e-mail.`)),
         h("label", { class: "switch" }, h("input", { type: "checkbox", "aria-label": "Put the serial number in listings", checked: S.settings.showRef !== false, onchange: (e) => run(() => api("POST", "/api/closet/settings", { showRef: e.target.checked })) }), h("i")))),
 
+    h("p", { class: "group-t" }, "You"),
+    h("div", { class: "group" }, h("div", { class: "cell edit col-m" }, h("label", null, "Your name, for the hello each morning"),
+      h("input", { type: "text", style: "width:14ch;text-transform:none;font-family:inherit;letter-spacing:0", value: ownerName(), maxlength: 24, "aria-label": "Your name", autocomplete: "off", onchange: (e) => { localStorage.setItem("closet-owner", e.target.value.trim()); toast("Saved", "ok", "✓"); } })),
+      h("button", { class: "cell", style: "color:var(--blue);width:100%;text-align:left", onclick: () => { closeSheet(); setTimeout(() => hello(true), 700); } }, "Play the hello")),
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),
+    ...updateRows(),
     h("p", { class: "hint" }, "Why isn't everything automatic? Depop and Grailed don't let apps post for you, and Vinted's rules ban listing apps. So the Closet fills in the sell page, and you press Post."));
 }
 
@@ -1494,6 +1573,8 @@ let toastT = null;
 // action: { label, fn } adds a button (Undo); the toast then stays a little longer
 function toast(text, tone = "ok", icon = tone === "bad" ? "!" : "✓", action = null) {
   const t = $("#toast"); clearTimeout(toastT);
+  // an open pop-up sits in the browser's top layer: the toast goes inside it, or it would show behind the blur
+  const top = [...document.querySelectorAll("dialog[open]")].pop() || document.body; if (t.parentNode !== top) top.append(t);
   const hide = () => { t.classList.add("out"); setTimeout(() => { t.hidden = true; }, 340); };
   t.className = "toast" + (tone === "bad" ? " bad" : ""); t.replaceChildren(h("span", { class: "ic" }, icon), h("span", null, text),
     ...(action ? [h("button", { class: "toast-act", onclick: () => { clearTimeout(toastT); hide(); action.fn(); } }, action.label)] : [])); t.hidden = false;
