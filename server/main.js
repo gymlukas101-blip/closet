@@ -20,6 +20,7 @@ import { createCloset } from "./closet.js";
 import { createSettings } from "./settings.js";
 import { createChatGPT } from "./openai.js";
 import { createLogos } from "./logos.js";
+import { createUpdater, RESTART_CODE } from "./update.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
@@ -33,7 +34,11 @@ let closet = null;
 let chatgpt = null;
 const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id === "mail") closet?.checkMail(); closet?.push(); }, chatgpt: { start: (...a) => chatgpt.start(...a), signOut: (...a) => chatgpt.signOut(...a), status: () => chatgpt.status(), listModels: () => chatgpt.listModels() } });
 chatgpt = createChatGPT({ read: settings.read, update: (fn) => { const r = settings.update(fn); setTimeout(() => closet?.push(), 0); return r; }, log: (m) => console.log("[closet]", m) });
-closet = createCloset({ ROOT, readCfg: settings.read, chatgpt });
+let updater = null;
+closet = createCloset({ ROOT, readCfg: settings.read, chatgpt, appInfo: () => updater?.info() || null });
+// updates by themselves (server/update.js): checked hourly, put in while nothing is running, then started again
+updater = createUpdater({ ROOT, stateDir: STATE, readCfg: settings.read, log: (m) => console.log("[closet]", m), idle: () => closet.idle(),
+  restart: () => { closet.push(); setTimeout(() => { closet.stop(); process.exit(RESTART_CODE); }, 400); } });
 // the ChatGPT sign-in stays fresh while the Closet runs unused (checked every 6 hours, refreshed once a week)
 setTimeout(() => chatgpt.keepAlive(), 60_000).unref();
 setInterval(() => chatgpt.keepAlive(), 6 * 3600_000).unref();
@@ -94,6 +99,13 @@ const server = http.createServer(async (req, res) => {
       if (parts[1] === "closet") return closet.handle(req, res, parts);
       if (parts[1] === "settings") return settings.handle(req, res, parts);
       if (parts[1] === "logo") return logos.handle(req, res, parts[2]);
+      // Settings › Updates: look for a newer version now (this computer only)
+      if (parts[1] === "update" && req.method === "POST") {
+        if (!local) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"ok":false,"error":"Do this on the computer the Closet runs on."}'); }
+        const r = await Promise.race([updater.check({ force: true }), new Promise((ok) => setTimeout(() => ok(updater.info()), 8000))]);
+        closet.push();
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); return res.end(JSON.stringify({ ok: true, update: r }));
+      }
       // a QR code for a link on this site (labels, the phone link): drawn here, so the site needs no extra code
       if (parts[1] === "qr" && req.method === "GET") {
         const u = url.searchParams.get("u") || "";
@@ -126,7 +138,7 @@ server.on("error", (e) => {
   process.exit(1);
 });
 server.listen(PORT, PHONE ? "0.0.0.0" : "127.0.0.1", () => {
-  closet.start();
+  closet.start(); updater.start();
   console.log(`\n  👕 Closet is running: http://localhost:${PORT}\n  Your data: ${STATE}\n  Phone: ${PHONE ? "Settings › Phone shows the link" : "off"}\n`);
 });
 const stop = () => { closet.stop(); process.exit(0); };

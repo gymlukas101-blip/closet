@@ -69,6 +69,7 @@ import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listi
 import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
+import { backupData } from "./update.js";
 import { createClosetAI, aiError, aiNeedsSignIn, MODEL } from "./ai.js";
 const AI_NAME = { chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" };
 import { createClosetMail } from "./mail.js";
@@ -84,7 +85,7 @@ const fmt$ = (n) => "$" + (Number(n) % 1 ? Number(n).toFixed(2) : Number(n));
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
-export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
+export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, appInfo = () => null, log = (...a) => console.log("[closet]", ...a),
   ai = null, chatgpt = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
   fetchImpl = (...a) => globalThis.fetch(...a), autoFillWait = 8000, tickMs = 15 * 60_000, comps = null, takeDownWait = 10 * 60_000, priceWait = 20_000, paceMs = () => 30_000 + Math.random() * 30_000,
   canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
@@ -111,8 +112,18 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   function load() {
     let s = null;
+    const ok = (x) => x && typeof x === "object" && Array.isArray(x.items);
     try { s = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
-    if (!s || typeof s !== "object" || !Array.isArray(s.items)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
+    if (!ok(s) && fs.existsSync(FILE) && fs.statSync(FILE).size > 0) {
+      // the data file is there but can't be read (a crash or a full disk mid-save): keep it aside, never write over
+      // it, and go on from the newest backup that reads
+      try { fs.copyFileSync(FILE, FILE.replace(/\.json$/, "") + "-unreadable-" + Date.now() + ".json"); } catch {}
+      const dir = path.join(dataDir, "backups");
+      for (const f of (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((f) => /^closet-.*\.json$/.test(f)).map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t)) {
+        try { const b = JSON.parse(fs.readFileSync(path.join(dir, f.f), "utf8")); if (ok(b)) { s = b; log("the data file couldn't be read: went on from the backup " + f.f); break; } } catch {}
+      }
+    }
+    if (!ok(s)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
     s.settings = { prefix: "CL", modes: { ...DEFAULT_MODES }, autoFill: true, showRef: true, ...s.settings };
     s.settings.auto = { ...AUTO_DEFAULT, ...(s.settings.auto || {}) };
     s.autoRan ||= {};
@@ -141,7 +152,12 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
   function changed() { save(); clearTimeout(pushT); pushT = setTimeout(push, 60); }
   function push() { const s = "event: state\ndata: " + JSON.stringify(view()) + "\n\n"; for (const r of sse) { try { r.write(s); } catch { sse.delete(r); } } }
-  const flush = () => { clearTimeout(saveT); try { fs.writeFileSync(FILE, JSON.stringify(st, null, 1)); } catch {} };
+  const flush = () => { clearTimeout(saveT); try { fs.writeFileSync(FILE + ".tmp", JSON.stringify(st, null, 1)); fs.renameSync(FILE + ".tmp", FILE); } catch {} };
+  // one copy of the data file and the keys a day (backups/ in the data folder, the newest 14)
+  let backupDay = "";
+  function dailyBackup() { const d = now().toISOString().slice(0, 10); if (d === backupDay || !st.items.length) return; backupDay = d; flush(); backupData(dataDir, "daily-" + d, 14); }
+  // nothing under way that a restart would cut short: no post, sign-in window, fill-in or background removal
+  const idle = () => !running && !queue.length && !busy.size && !st.items.some((it) => it.ai?.state === "working" || it.review?.state === "working" || (it.photos || []).some((p) => p.cut === "working"));
 
   // signed in on this computer: a sign-in finished once, and no job has found it signed out since (st.signedOut)
   function signedIn(p) { return !st.signedOut?.[p] && fs.existsSync(path.join(browserDir(p), "account.json")); }
@@ -151,7 +167,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     return {
       items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
       info: {
-        ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
+        ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud, app: appInfo(),
         platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
@@ -328,7 +344,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (!["closed", "error", "needs"].includes(m.state) || c.done?.includes(job.platform)) return;
     c.done = [...(c.done || []), job.platform];
     c.left = Math.max(0, (c.left || 1) - 1);
-    if (m.state !== "closed") c.problem = m.code === "no-browser" ? "The posting browser isn't set up yet (Settings)." : m.msg || "";
+    if (m.state !== "closed") c.problem = m.code === "no-browser" ? "The posting browser isn't set up yet: Settings sets it up" : m.msg || "";
     // Autopilot's daily read: a page with no numbers (Grailed shows few) isn't worth a warning every day
     if (!c.left && c.quiet && !c.found) Object.assign(c, { state: "done", at: now().toISOString(), msg: "" });
     else if (!c.left) Object.assign(c, { state: c.found ? "done" : "error", at: now().toISOString(),
@@ -526,7 +542,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       it.soldComps = { state: "done", source: "grailed", at: now().toISOString(), ...r }; put(it);
     } catch (e) {
       const it = find(iid); if (!it) return;
-      it.soldComps = { ...(it.soldComps || {}), state: "error", msg: e.message || "Couldn't reach Grailed's search." }; put(it);
+      it.soldComps = { ...(it.soldComps || {}), state: "error", msg: /Executable doesn't exist|playwright install|browserType\./i.test(String(e.message)) ? "The browser this needs isn't set up yet. Settings sets it up; then press Look it up again." : (String(e.message || "").split("\n")[0].slice(0, 160) || "Couldn't reach Grailed's search.") }; put(it);
     } finally { looking.delete(iid); }
   }
   // a price cut, by you (the one-tap question) or by Autopilot; the live listings follow
@@ -922,8 +938,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
 
   return {
-    handle, view, flush, push, // push: send the state again (a sign-in or key changed what the AI can do)
-    start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => tick().catch(() => {}), tickMs); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
+    handle, view, flush, push, idle, dailyBackup, // push: send the state again (a sign-in or key changed what the AI can do)
+    start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => { dailyBackup(); tick().catch(() => {}); }, tickMs); dailyBackup(); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
     checkMail() { return mail.check().catch(() => {}); },
     stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); clearTimeout(downTimer); for (const t of [...fillTimers.values(), ...priceTimers.values()]) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
     _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf, tick, notify, syncPrices, dueTakeDowns, lookComps },

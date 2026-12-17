@@ -9,5 +9,5 @@ if not exist node_modules (
 )
 rem the page opens once the server has had a few seconds to start
 start "" /b cmd /c "timeout /t 3 /nobreak >nul & start http://localhost:5190"
-node server\main.js
+node server\launch.js
 pause

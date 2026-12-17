@@ -275,8 +275,10 @@ export function markSold(item, where, price, at = new Date().toISOString(), note
     const s = it.platforms[pl];
     if (pl === where) { s.state = "sold"; s.at = at; s.msg = ""; continue; }
     if (["live", "review", "posting", "queued", "error", "needs"].includes(s.state)) {
+      // "review": the copy & paste screen was opened, so it may have been posted there: ask, to never sell it twice
+      const maybe = s.state === "review" && !s.url && !s.ref;
       s.state = s.url || s.ref || ["live", "review", "posting"].includes(s.state) ? "delist" : "off";
-      s.at = at; s.msg = s.state === "delist" ? `Sold on ${PLATFORM[where]?.name || where}` : "";
+      s.at = at; s.msg = s.state === "delist" ? (maybe ? `Sold on ${PLATFORM[where]?.name || where}. If you posted it here, take it down; if you never did, just press It's down.` : `Sold on ${PLATFORM[where]?.name || where}`) : "";
     }
   }
   it.log.push({ at, what: `Sold on ${PLATFORM[where]?.name || where}${p ? ` for $${p % 1 ? p.toFixed(2) : p}` : ""}${note ? ` (${note})` : ""}` });
@@ -293,7 +295,7 @@ export function unmarkSold(item, at = new Date().toISOString()) {
     const s = it.platforms[pl], b = before?.platforms?.[pl];
     const setBySale = pl === where ? s.state === "sold" : ["delist", "off"].includes(s.state);
     if (!setBySale) continue;
-    if (b) { s.state = b.state; s.msg = b.msg || ""; }
+    if (b) { s.state = ["queued", "posting"].includes(b.state) ? "off" : b.state; s.msg = ["queued", "posting"].includes(b.state) ? "" : b.msg || ""; } // a post that was waiting was dropped by the sale: Post again
     else { s.state = s.url ? "live" : "off"; s.msg = ""; } // sold before undo existed: a listing with a link is live again
     s.at = at;
   }

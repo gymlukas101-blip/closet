@@ -323,17 +323,19 @@ export async function signIn(platform, o = {}) {
   };
   // closes by itself on the sell form, seen twice in a row; if you close the window yourself, a page that looks
   // signed in is enough
-  let seen = false, last = "", state = "";
+  let seen = false, last = "", state = "", lastUrl = "";
   while (!closed && Date.now() - opened < timeoutMs) {
     await sleep(everyMs);
     if (closed || Date.now() - opened < settleMs) continue; // the sell page sends a signed-out visitor on after a moment
     const st = await look();
     const u = st ? page.url() : "";
-    if (st !== null && !closed) state = st;
+    if (st !== null && !closed) { state = st; lastUrl = page.url(); }
     if (st === "form" && u === last) { seen = true; break; }
     last = st === "form" ? u : "";
   }
-  if (closed && state) seen = true;
+  // closed by you: the sell form counts, and so does the sell page's own address without a sign-in box (a marketplace
+  // that asks a signed-in seller something first); its home page or any other page doesn't
+  if (closed && (state === "form" || (state === "maybe" && lastUrl.split(/[?#]/)[0].replace(/\/$/, "") === sell.split(/[?#]/)[0].replace(/\/$/, "")))) seen = true;
   if (seen) {
     fs.writeFileSync(path.join(path.dirname(o.profile || profileDir(platform)), "account.json"), JSON.stringify({ signedInAt: new Date().toISOString() }));
     await page.evaluate((n) => {

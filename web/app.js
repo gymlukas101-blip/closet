@@ -1,6 +1,6 @@
 // 👕 Closet site. Talks to server/closet.js; shared rules in web/logic.js.
 // Live: one EventSource (/api/closet/events) pushes the whole closet on every change; the page patches what changed.
-import { PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
+import { postingPhotos, PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGORIES, CATEGORY_LABEL, CONDITIONS, CONDITION_LABEL, GENDERS, GENDER_LABEL, CONFIDENCE_LABEL, FEES,
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
@@ -74,8 +74,26 @@ function connectLive() {
   live.es?.close();
   const es = new EventSource("/api/closet/events");
   live.es = es;
-  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); });
+  es.addEventListener("state", (e) => { const next = JSON.parse(e.data); announce(S, next); S = next; render(); freshCode(); });
   es.onerror = () => { /* the browser reconnects by itself (retry: 2000) */ };
+}
+// The Closet updates itself (server/update.js). When the server comes back as a newer version, the page loads the
+// new code by itself too: at once when nothing is open, else as soon as the open sheet is closed.
+function freshCode() {
+  const v = S.info?.app?.version; if (!v) return;
+  if (!ui.version) { ui.version = v; if (sessionStorage.getItem("closet-updated")) { sessionStorage.removeItem("closet-updated"); setTimeout(() => toast("The Closet updated itself", "ok", "✓"), 600); } return; }
+  if (v !== ui.version && !ui.sheet && !document.querySelector(".gate")) { sessionStorage.setItem("closet-updated", "1"); location.reload(); }
+}
+const sinceTxt = (iso) => { if (!iso) return "not yet"; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+function updateRows() {
+  const a = S.info?.app; if (!a) return [];
+  const line = { checking: "Looking for a newer version…", updating: a.msg || "Updating…", restarting: "Updated. Starting again…", waiting: a.msg, error: a.msg, yours: a.msg, ready: a.msg, off: a.msg || "Updates are off on this computer." }[a.state]
+    || (a.msg || `Up to date${a.version ? " · version " + a.version : ""}`);
+  const btn = h("button", { class: "small-btn", disabled: ["checking", "updating", "restarting"].includes(a.state), onclick: () => run(async () => { btn.disabled = true; btn.textContent = "Looking…"; const r = await api("POST", "/api/update"); if (r.update?.state === "current") toast("You have the newest version", "ok", "✓"); }) }, "Check now");
+  return [h("p", { class: "group-t" }, "Updates"),
+    h("div", { class: "group" }, h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, a.auto ? "The Closet updates itself" : "Updates",
+      h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `${line}. Checked ${sinceTxt(a.checkedAt)}.`.replace("..", ".").replace("….", "…"), a.last?.state === "updated" ? ` Last updated ${sinceTxt(a.last.at)}.` : "")), btn)),
+    h("p", { class: "hint" }, "New versions come in by themselves, about once an hour, while nothing is running. Your clothes, photos, numbers and sign-ins stay exactly as they are: they live in their own folder, and a copy is saved before every update.")];
 }
 async function loadConnect() {
   try { connect = await (await fetch("/api/settings")).json(); } catch { connect = {}; }
@@ -248,7 +266,7 @@ function renderGrid(reflow = false) {
   empty.hidden = list.length > 0;
   controls.hidden = !S.items.length; // nothing to filter or search yet
   if (!list.length) empty.replaceChildren(...(S.items.length ? [h("h2", null, "Nothing here"), h("p", null, ui.q ? `No match for “${ui.q}”${ui.filter !== "all" ? ` in ${FILTERS.find(([f]) => f === ui.filter)[1]}` : ""}.` : "No items in this view."),
-      ui.filter !== "all" ? h("button", { class: "small-btn", onclick: () => setFilter("all") }, "Show all items") : null]
+      ...(ui.filter !== "all" ? [h("button", { class: "small-btn", onclick: () => setFilter("all") }, "Show all items")] : [])]
     : [h("span", { class: "big" }, "👕"), h("h2", null, "Your closet is empty"), h("p", null, `${tapWord} Add item and ${touch ? "take a photo" : "choose photos"} of a piece. The background, title, brand, origin and a price come in by themselves.`)]));
 }
 function card(it) {
@@ -348,7 +366,7 @@ function closeSheet(fromHistory = false) {
   if (!fromHistory && depth()) { ui.closing = true; history.go(-depth()); setTimeout(() => { if (ui.closing && !sheet.hidden) { ui.closing = false; closeSheet(true); } }, 600); return; }
   ui.closing = true;
   if (!fromHistory && location.hash) history.replaceState(null, "", location.pathname + location.search);
-  ui.sheet = null; ui.open = null; flushPhotoRemovals();
+  ui.sheet = null; ui.open = null; flushPhotoRemovals(); setTimeout(freshCode, 500);
   const done = () => { sheet.hidden = true; scrim.hidden = true; body.replaceChildren(); document.body.style.overflow = ""; sheet.style.transform = ""; ui.closing = false; opener?.focus?.({ preventScroll: true }); };
   if (reduced) return done();
   sheet.classList.add("out"); scrim.classList.add("out");
@@ -357,7 +375,7 @@ function closeSheet(fromHistory = false) {
 scrim.onclick = () => closeSheet();
 addEventListener("keydown", (e) => {
   if (sheet.hidden) return;
-  if (e.key === "Escape") { e.preventDefault(); if (body.querySelector(".ph-menu")) return closePhotoMenu(); closeSheet(); return; }
+  if (e.key === "Escape") { if (document.querySelector("dialog[open]")) return; /* the pop-up closes itself */ e.preventDefault(); if (body.querySelector(".ph-menu")) return closePhotoMenu(); closeSheet(); return; }
   // Tab stays inside the open sheet
   if (e.key === "Tab") {
     const f = [...sheet.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && !x.hidden && x.offsetParent !== null);
@@ -447,6 +465,8 @@ function patchItem(first = false) {
 
 // photos the user just removed: hidden at once, deleted for good after a few seconds unless Undo is pressed
 const removing = new Map(); // photo id → { itemId, timer }
+// leaving or reloading the page: removals still waiting for Undo go through now
+addEventListener("pagehide", () => { for (const [pid, r] of removing) { clearTimeout(r.timer); fetch(`/api/closet/items/${r.itemId}/photos/${pid}`, { method: "DELETE", keepalive: true }).catch(() => {}); } removing.clear(); });
 function flushPhotoRemovals() { for (const [pid, r] of removing) { clearTimeout(r.timer); api("DELETE", `/api/closet/items/${r.itemId}/photos/${pid}`, undefined).catch(() => {}); } removing.clear(); }
 const shownPhotos = (it) => orderedPhotos(it).filter((p) => !removing.has(p.id));
 // what a photo can show: the + menu, the photo menu and the hints use these words
@@ -712,9 +732,10 @@ function renderPlats(it, box, actions) {
       else if (s.state === "needs" && s.need === "computer") btns.push(h("button", { class: "small-btn fill", disabled: !ready.ok, onclick: () => openKit(it.id, p) }, "Post it yourself"));
       else btns.push(h("button", { class: "small-btn", disabled: !ready.ok, onclick: () => postOne(p) }, s.state === "off" ? "Post" : "Try again"));
     }
+    if (!sold && ["error", "needs", "review"].includes(s.state) && !s.url) btns.push(h("button", { class: "txt-btn", title: `Stop asking about ${name} for this item`, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "off" })) }, "Skip"));
     if (!sold && s.state === "review" && mode === "kit") btns.push(h("button", { class: "small-btn fill", onclick: () => openKit(it.id, p) }, "Post it yourself"));
     if (s.state === "live" && s.url) btns.push(h("a", { class: "small-btn", href: s.url, target: "_blank", rel: "noreferrer" }, "View"));
-    if (s.state === "live" && s.priceDue != null && !/^Changing the price/.test(s.msg || "")) btns.push(h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", price: s.priceDue })) }, "Done"));
+    if (s.state === "live" && s.priceDue != null && !/^Changing the price/.test(s.msg || "")) btns.push(h("button", { class: "small-btn fill", onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "live", price: s.priceDue })) }, "I changed it"));
     if (s.state === "delist") btns.push(s.url ? h("a", { class: "small-btn fill", href: s.url, target: "_blank", rel: "noreferrer", onclick: async (e) => {
         // on the Closet's computer: the helper deletes it (Depop, Grailed); else it opens in the signed-in window; if
         // that can't, the link opens here
@@ -854,7 +875,7 @@ function patchInsights(it) {
   const ins = insights(it, { now: Date.now(), items: S.items });
   if (changedPart("i-glance", [ins.stage, ins.days.listed, ins.engagement, ins.score, ins.stats, it.sold, ins.price])) insGlance(it, ins, I.glance.card);
   if (changedPart("i-todo", [ins.suggestion, ins.tips, ins.live, ins.price])) insTodo(it, ins, I.todo.card);
-  if (changedPart("i-price", [ins.comps, ins.price, ins.suggestion, ins.floor, ins.breakEven, it.floor, ins.market, it.status, cardW(I.price.card)])) insPrice(it, ins, I.price.card);
+  if (changedPart("i-price", [ins.comps, ins.price, ins.suggestion, ins.floor, ins.breakEven, it.floor, ins.market, it.status, it.soldComps, cardW(I.price.card)])) insPrice(it, ins, I.price.card);
   insViews(it, ins, I.views);
   I.checks.el.hidden = it.status === "sold"; // sold: nothing is holding it back any more
   if (changedPart("i-checks", [ins.checks, ins.price, it.status])) insChecks(it, ins, I.checks.card);
@@ -1166,7 +1187,7 @@ function renderKit() {
   const it = item(); if (!it) return closeSheet();
   if (body.querySelector(".kit") && body.dataset.kit === it.id + ui.kit) return; // built; nothing a live update changes
   body.dataset.kit = it.id + ui.kit;
-  const p = ui.kit, L = listingFor(p, it, { ref: S.settings.showRef !== false }), photos = orderedPhotos(it).slice(0, PLATFORM[p].photos);
+  const p = ui.kit, L = listingFor(p, it, { ref: S.settings.showRef !== false }), photos = postingPhotos(it, PLATFORM[p].photos); // the same choice automatic posting makes: flaw and tag photos stay in
   const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied`, "ok", "✓"); } catch { const t = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); toast(`${what} copied`, "ok", "✓"); } };
   const studio = (ph) => `/api/closet/photo/${ph.id}${ph.cut === true && ph.studio !== false ? "-studio.jpg" : ".jpg"}`;
   const savePhotos = async () => {
@@ -1423,6 +1444,9 @@ function phoneGroup() {
 }
 function renderSettings() {
   if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing
+  // what's typed but not saved yet survives the redraw (boxes are matched by their label)
+  const typed = new Map([...body.querySelectorAll("input[aria-label]:not([type=checkbox])")].filter((n) => n.value && n.value !== n.defaultValue).map((n) => [n.getAttribute("aria-label"), n.value]));
+  if (typed.size) queueMicrotask(() => { for (const n of body.querySelectorAll("input[aria-label]:not([type=checkbox])")) if (typed.has(n.getAttribute("aria-label")) && !n.value) n.value = typed.get(n.getAttribute("aria-label")); });
   const I = S.info || {}, c = I.cutout || {}, m = I.mail || {};
   const mu = h("input", { type: "email", placeholder: "you@gmail.com", autocomplete: "username", "aria-label": "E-mail address" });
   const mp = h("input", { type: "password", placeholder: "App password", autocomplete: "off", "aria-label": "App password" });
@@ -1488,6 +1512,7 @@ function renderSettings() {
 
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),
+    ...updateRows(),
     h("p", { class: "hint" }, "Why isn't everything automatic? Depop and Grailed don't let apps post for you, and Vinted's rules ban listing apps. So the Closet fills in the sell page, and you press Post."));
 }
 
@@ -1496,6 +1521,8 @@ let toastT = null;
 // action: { label, fn } adds a button (Undo); the toast then stays a little longer
 function toast(text, tone = "ok", icon = tone === "bad" ? "!" : "✓", action = null) {
   const t = $("#toast"); clearTimeout(toastT);
+  // an open pop-up sits in the browser's top layer: the toast goes inside it, or it would show behind the blur
+  const top = [...document.querySelectorAll("dialog[open]")].pop() || document.body; if (t.parentNode !== top) top.append(t);
   const hide = () => { t.classList.add("out"); setTimeout(() => { t.hidden = true; }, 340); };
   t.className = "toast" + (tone === "bad" ? " bad" : ""); t.replaceChildren(h("span", { class: "ic" }, icon), h("span", null, text),
     ...(action ? [h("button", { class: "toast-act", onclick: () => { clearTimeout(toastT); hide(); action.fn(); } }, action.label)] : [])); t.hidden = false;
