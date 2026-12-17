@@ -22,7 +22,7 @@ process.env.CLOSET_HOME = path.join(TMP, "home"); // the data, keys, job files a
 const { createCloset, MODES } = await import("../server/closet.js");
 const { createSettings } = await import("../server/settings.js");
 const { prune } = await import("../server/cutout.js");
-const { readCounts } = await import("../server/post.mjs"); // after CLOSET_HOME: it reads the data folder's path when loaded
+const { readCounts, readPage } = await import("../server/post.mjs"); // after CLOSET_HOME: it reads the data folder's path when loaded
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL:", m); } };
@@ -204,6 +204,9 @@ const REVIEW = { summary: "Priced over the going rate.", reasons: [{ title: "Pri
   ok(JSON.stringify(readCounts("Nice tee\n214 views · 12 likes")) === '{"views":214,"likes":12}', "the helper reads '214 views' and '12 likes'");
   ok(readCounts("Favourites: 1.2k").likes === 1200 && readCounts("3 members interested").likes === 3 && readCounts("2 offers").offers === 2, "favourites, 1.2k, 'members interested', offers");
   ok(Object.keys(readCounts("Size L · $45.00 · 3 days ago")).length === 0, "other numbers aren't counts");
+  ok(readPage("Champion hoodie\nSold\n$50") === "sold" && readPage("This item has been sold") === "sold" && readPage("Sold out") === "sold", "a page that says sold");
+  ok(readPage("", 404) === "gone" && readPage("", 410) === "gone" && readPage("This listing is no longer available") === "gone" && readPage("This item has been removed") === "gone", "a page that's gone");
+  ok(readPage("Champion hoodie $50 Buy now") === null && readPage("Mark as sold") === null && readPage("3 sold items in this shop") === null && readPage("Sold by vintagekid") === null, "'sold' in passing isn't a sale");
 }
 
 // ------------------------------------------------------------------ the server
@@ -216,7 +219,7 @@ const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push
   review: async (photos, brief) => { aiCalls.push({ review: true, photos, brief }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { review: REVIEW, usage: {}, provider: "claude" }; } };
 let mailOnSale = null, mailChecks = 0;
 const fakeMail = (o) => { mailOnSale = o.onSale; return { start() {}, stop() {}, check: async () => { mailChecks++; o.onStatus({ state: "on", msg: "" }); return { ok: true, found: 0 }; } }; };
-let windows = true;
+let windows = true, statsPage = null; // what the stand-in helper says a listing page shows ("sold", "gone")
 // the helper as a stand-in process: prints what a real run would
 const fakeSpawn = (cmd, args) => {
   spawned.push(args);
@@ -227,7 +230,7 @@ const fakeSpawn = (cmd, args) => {
     if (args[1] === "--signin") { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); return; }
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     jobsSeen.push(job);
-    if (job.mode === "stats") { child.stdout.emit("data", JSON.stringify({ state: "stats", views: 120, likes: 7 }) + "\n" + JSON.stringify({ state: "closed", msg: "" }) + "\n"); child.emit("close", 0); return; }
+    if (job.mode === "stats") { child.stdout.emit("data", JSON.stringify({ state: "stats", views: 120, likes: 7, ...(statsPage ? { page: statsPage } : {}) }) + "\n" + JSON.stringify({ state: "closed", msg: "" }) + "\n"); child.emit("close", 0); return; }
     if (noBrowser.has(job.platform)) { noBrowser.delete(job.platform); child.stdout.emit("data", JSON.stringify({ state: "error", code: "no-browser", msg: "x" }) + "\n"); child.emit("close", 1); return; }
     child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
     child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
@@ -241,7 +244,7 @@ const noBrowser = new Set(), jobsSeen = []; let installCode = 0, signinSays = nu
 function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
 
 const dataDir = path.join(TMP, "data", "closet");
-const closet = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, log: () => {} });
+const closet = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => windows, autoFillWait: null, log: () => {} }); // Autopilot's own fill: tested below
 const onSaleMain = mailOnSale; // a second closet made later in the test replaces mailOnSale
 // sign-ins exist for Depop and Grailed (the helper writes account.json after a sign-in)
 for (const p of ["depop", "grailed"]) { const d = path.join(process.env.CLOSET_HOME, "browser", p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "account.json"), "{}"); }
@@ -613,7 +616,169 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   aiMode = "ok";
 }
 
+// ------------------------------------------------------------------ the MCP connector (server/mcp.js) against this Closet
+{
+  const mcp = spawn(process.execPath, [path.join(ROOT, "server", "mcp.js")], { cwd: ROOT, env: { ...process.env, CLOSET_URL: BASE } });
+  const waiting = new Map(); let buf = "", n = 0;
+  mcp.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
+  const rpc = (method, params) => new Promise((done) => { const id = ++n; waiting.set(id, done); mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+  const get = async (id) => (await state()).items.find((i) => i.id === id);
+  const tool = async (name, args = {}) => { const r = (await rpc("tools/call", { name, arguments: args })).result; return { error: r.isError ? r.content[0].text : null, ...r.structuredContent }; };
+  const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  ok(init.result.protocolVersion === "2025-06-18" && init.result.capabilities.tools && init.result.serverInfo.name === "closet", "MCP: it introduces itself");
+  mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  const list = (await rpc("tools/list", {})).result.tools;
+  ok(list.length >= 10 && list.every((t) => t.name.startsWith("closet_") && t.description && t.inputSchema?.type === "object" && !t.run), `MCP: ${list.length} tools, each described`);
+  const ov = await tool("closet_overview");
+  ok(!ov.error && ov.count && typeof ov.count.listed === "number" && Array.isArray(ov.needsYou) && ov.ai, "MCP: the overview");
+  const found = await tool("closet_list_items", { query: "champion" });
+  ok(!found.error && found.found >= 1 && found.items[0].serial, "MCP: finds items by words");
+  const one = found.items[0];
+  const full = await tool("closet_get_item", { id: one.serial });
+  ok(!full.error && full.id === one.id && full.insights?.stage && Array.isArray(full.photos) && full.platforms.depop, "MCP: one item, by its serial, with its Insights");
+  const upd = await tool("closet_update_item", { id: one.id, changes: { floor: 30 } });
+  ok(!upd.error && (await get(one.id)).floor === 30, "MCP: changes reach the Closet");
+  ok((await tool("closet_update_item", { id: one.id, changes: { price: "lots" } })).error, "MCP: a bad change comes back as an error, not a crash");
+  ok(/No item/.test((await tool("closet_get_item", { id: "CL-99-9999" })).error), "MCP: an unknown item says how to find one");
+  const photo = path.join(TMP, "mcp.jpg"); fs.writeFileSync(photo, JPG);
+  const notPhoto = path.join(TMP, "mcp.txt"); fs.writeFileSync(notPhoto, "hello");
+  ok(/isn't a JPEG/.test((await tool("closet_add_item", { photos: [{ path: notPhoto }] })).error || ""), "MCP: only photos are sent");
+  const added = await tool("closet_add_item", { photos: [{ path: photo }, { path: photo, role: "tag", note: "RN 12345" }], known: { brand: "Levi's" } });
+  const nit = !added.error && await get(added.id);
+  ok(nit && nit.photos.length === 2 && nit.brand === "Levi's" && nit.photos[1].role === "tag" && nit.photos[1].note === "RN 12345", `MCP: a new item from photos on this computer (${added.error || ""})`);
+  const sale = await tool("closet_mark_sold", { id: added.id, where: "elsewhere", price: 20 });
+  ok(!sale.error && (await get(added.id)).status === "sold", "MCP: marks it sold");
+  ok((await rpc("nope", {})).error?.code === -32601, "MCP: unknown methods are refused");
+  mcp.kill();
+  const down = spawn(process.execPath, [path.join(ROOT, "server", "mcp.js")], { cwd: ROOT, env: { ...process.env, CLOSET_URL: "http://127.0.0.1:9" } });
+  const said = await new Promise((done) => { let b = ""; down.stdout.on("data", (d) => { b += d; if (b.includes("\n")) done(JSON.parse(b)); }); down.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "closet_overview", arguments: {} } }) + "\n"); });
+  ok(said.result.isError && /isn't running/.test(said.result.content[0].text), "MCP: the Closet not running: says to start it");
+  down.kill();
+}
+
 closet.stop(); srv.close();
+
+// ------------------------------------------------------------------ Autopilot: fills by itself, daily reads, AI looks, phone messages
+{
+  const sent = []; let fetchFails = false, clock = new Date("2026-12-01T12:00:00Z");
+  const fakeFetch = async (url, o) => { sent.push({ url, ...JSON.parse(o.body) }); return { ok: !fetchFails, status: fetchFails ? 500 : 200 }; };
+  const pilot = createCloset({ ROOT, dataDir: path.join(TMP, "data", "pilot"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn,
+    canShowWindows: () => true, fetchImpl: fakeFetch, autoFillWait: 40, now: () => clock, log: () => {} });
+  const ps = http.createServer((req, res) => pilot.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
+  await new Promise((r) => ps.listen(0, "127.0.0.1", r));
+  const PB = `http://127.0.0.1:${ps.address().port}`;
+  const pcall = async (method, url, body, type = "application/json") => {
+    const r = await fetch(PB + url, { method, headers: body !== undefined ? { "content-type": type } : {}, body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body });
+    let j = null; try { j = await r.json(); } catch {} return { status: r.status, j };
+  };
+  const pget = async (id) => (await pcall("GET", "/api/closet")).j.items.find((i) => i.id === id);
+  const later = (h) => { clock = new Date(clock.getTime() + h * 3600e3); };
+  const T = pilot._test;
+
+  let s = (await pcall("GET", "/api/closet")).j;
+  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":""}', "Autopilot starts on: daily reads and 2 AI looks a day, no phone messages yet");
+  ok((await pcall("POST", "/api/closet/notify/test", {})).status === 409, "a test message needs a topic first");
+  ok((await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 11 } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 1.5 } })).status === 400, "reviews a day: 0 to 10, whole");
+  for (const bad of ["abc", "has space here", "http://ntfy.example.com/topic", "https://ntfy.example.com/a/b", "javascript:alert(1)"])
+    ok((await pcall("POST", "/api/closet/settings", { auto: { notify: bad } })).status === 400, `a bad topic is refused (${bad})`);
+  ok((await pcall("POST", "/api/closet/settings", { auto: { notify: "closet-abhi-7f3k", review: false } })).status === 200, "a topic is saved");
+  s = (await pcall("GET", "/api/closet")).j;
+  ok(s.settings.auto.notify === "closet-abhi-7f3k" && s.settings.auto.review === false && s.settings.auto.stats === true, "only what was sent changes");
+  ok((await pcall("POST", "/api/closet/notify/test", {})).status === 200 && sent.at(-1).url === "https://ntfy.sh/" && sent.at(-1).topic === "closet-abhi-7f3k" && sent.at(-1).title === "Closet test", "the test message goes to ntfy.sh with the topic");
+  fetchFails = true;
+  ok((await pcall("POST", "/api/closet/notify/test", {})).status === 502, "can't reach it: says so");
+  fetchFails = false;
+  await pcall("POST", "/api/closet/settings", { auto: { notify: "https://ntfy.example.com/my_topic" } });
+  await T.notify("hi", "there");
+  ok(sent.at(-1).url === "https://ntfy.example.com/" && sent.at(-1).topic === "my_topic", "your own ntfy server works too");
+  await pcall("POST", "/api/closet/settings", { auto: { notify: "closet-abhi-7f3k", review: true } });
+
+  // fills in by itself after the photos, again after a new tag photo, and never once it's listed
+  aiCalls.length = 0;
+  const x = (await pcall("POST", "/api/closet/items", {})).j.item.id;
+  await pcall("POST", `/api/closet/items/${x}/photos`, JPG, "image/jpeg");
+  await pcall("POST", `/api/closet/items/${x}/photos`, JPG, "image/jpeg");
+  ok(await until(async () => (await pget(x)).ai?.state === "done"), "the AI fills it in by itself, without pressing anything");
+  ok(aiCalls.filter((a) => !a.review).length === 1 && aiCalls[0].photos.length === 2, "once, after the last photo (not once per photo)");
+  later(1);
+  await pcall("POST", `/api/closet/items/${x}/photos?role=tag`, JPG, "image/jpeg");
+  ok(await until(async () => aiCalls.filter((a) => !a.review).length === 2), "a new tag photo: it fills in again with what the tag says");
+  await until(async () => (await pget(x)).ai?.state === "done");
+  later(1);
+  await pcall("POST", `/api/closet/items/${x}/photos?role=item`, JPG, "image/jpeg");
+  await sleep(150);
+  ok(aiCalls.filter((a) => !a.review).length === 2, "another photo of the piece once it's filled in: no new fill (your edits stay)");
+  await pcall("POST", `/api/closet/items/${x}/platform/grailed`, { state: "live", url: "https://www.grailed.com/listings/77" });
+  await pcall("POST", `/api/closet/items/${x}/platform/depop`, { state: "live", url: "https://www.depop.com/products/me-x/" });
+  later(1);
+  await pcall("POST", `/api/closet/items/${x}/photos?role=flaw`, JPG, "image/jpeg");
+  await sleep(150);
+  ok(aiCalls.filter((a) => !a.review).length === 2 && (await pget(x)).status === "listed", "listed: a new flaw photo doesn't change the price behind your back");
+
+  // the daily read of every live listing
+  jobsSeen.length = 0;
+  let r = await T.tick();
+  ok(r.stats === 1 && await until(async () => jobsSeen.filter((j) => j.mode === "stats").length === 2), "the first round reads each live listing, without a window");
+  ok(await until(async () => (await pget(x)).stats?.grailed?.at(-1)?.views === 120), "its numbers are saved");
+  later(2); r = await T.tick();
+  ok(r.stats === 0, "once a day, not every 15 minutes");
+  ok(r.reviews === 0, "just listed: no AI look yet");
+
+  // a listing page that says sold: you confirm with one tap; the others come down
+  later(23); statsPage = "sold"; sent.length = 0;
+  await T.tick();
+  ok(await until(async () => (await pcall("GET", "/api/closet")).j.unmatched?.some((u) => u.id === `page:${x}:depop`)), "a page that says sold waits for your yes");
+  ok((await pget(x)).status === "listed", "it isn't marked sold by itself");
+  ok(sent.some((m) => /^Sold on Depop\?/.test(m.title) && m.tags.includes("warning")), "and your phone hears about it");
+  const nUnmatched = (await pcall("GET", "/api/closet")).j.unmatched.length;
+  await T.tick(); await sleep(100);
+  ok((await pcall("GET", "/api/closet")).j.unmatched.length === nUnmatched, "asked once, not every round");
+  ok((await pcall("POST", `/api/closet/unmatched/${encodeURIComponent(`page:${x}:depop`)}`, { itemId: x })).status === 200, "you say yes");
+  let it = await pget(x);
+  ok(it.status === "sold" && it.platforms.depop.state === "sold", "sold on Depop");
+  // still up on Grailed (to take down): a page that's gone means it's down
+  ok(!(await pcall("GET", "/api/closet")).j.unmatched.some((u) => u.page && u.candidates.includes(x)), "its other 'says sold' notes go away with the sale");
+  ok(it.platforms.grailed.state === "delist", "Grailed is to be taken down");
+  later(23); statsPage = "gone";
+  await T.tick();
+  ok(await until(async () => (await pget(x)).platforms.grailed.state === "removed"), "its page is gone: it's marked taken down, nothing to confirm");
+  statsPage = null;
+
+  // the AI's look at slow listings: at most a few a day, each at most once a week
+  const slow = [];
+  for (let i = 0; i < 3; i++) {
+    const id = (await pcall("POST", "/api/closet/items", {})).j.item.id;
+    await pcall("PATCH", `/api/closet/items/${id}`, { title: "Slow tee " + i, price: 40 });
+    await pcall("POST", `/api/closet/items/${id}/photos`, JPG, "image/jpeg");
+    await pcall("POST", `/api/closet/items/${id}/platform/vinted`, { state: "live", url: "https://www.vinted.com/items/" + (100 + i) });
+    slow.push(id);
+  }
+  await until(async () => (await Promise.all(slow.map(pget))).every((i) => i.ai?.state === "done"));
+  await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 2 } });
+  later(24 * 3); r = await T.tick();
+  ok(r.reviews === 0, "listed 3 days: too soon for a look");
+  later(24 * 13); sent.length = 0; aiCalls.length = 0;
+  r = await T.tick();
+  ok(r.reviews === 2, "after two weeks: the AI looks at them, 2 a day at most");
+  ok(await until(async () => (await Promise.all(slow.map(pget))).filter((i) => i.review?.state === "done").length === 2), "their advice is saved");
+  const looked = (await Promise.all(slow.map(pget))).filter((i) => i.review?.state === "done");
+  ok(looked.every((i) => /\(Autopilot\)/.test(i.log.at(-1).what)), "the history says Autopilot asked");
+  ok(sent.filter((m) => /^New advice/.test(m.title)).length === 2, "a message for each");
+  later(2); r = await T.tick();
+  ok(r.reviews === 0, "no more today");
+  later(24); r = await T.tick();
+  ok(r.reviews === 1, "next day: the one left, not the ones looked at this week");
+  await until(async () => (await Promise.all(slow.map(pget))).every((i) => i.review?.state === "done"));
+  later(24); r = await T.tick();
+  ok(r.reviews === 0, "each at most once a week");
+  later(24 * 7); r = await T.tick();
+  ok(r.reviews === 2, "a week later: looked at again");
+  await pcall("POST", "/api/closet/settings", { auto: { review: false, stats: false } });
+  later(24 * 8); r = await T.tick();
+  ok(r.reviews === 0 && r.stats === 0, "switched off: Autopilot does nothing");
+
+  pilot.stop(); ps.close();
+}
 
 
 // ------------------------------------------------------------------ keys
@@ -717,6 +882,8 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   const site = http.createServer((req, res) => {
     if (req.url.startsWith("/sell/new")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(FORM()); }
     if (req.url.startsWith("/stats-page")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title><nav>3 likes on another item</nav><main><h1>Champion hoodie</h1><p>$50</p><p>214 views</p><p>12 favourites</p></main>"); }
+    if (req.url.startsWith("/busy")) { res.writeHead(429); return res.end(); }
+    if (req.url.startsWith("/sold-page")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title><main><h1>Champion hoodie</h1><p>$50</p><p>Sold</p><p>9 likes</p></main>"); }
     if (req.url.startsWith("/listings/")) { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Listing</title>listed"); }
     res.writeHead(404); res.end();
   });
@@ -745,6 +912,12 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   ok(partial.some((m) => m.state === "review" && m.missed?.includes("category")) && partial.at(-1)?.state !== "live", "auto: a field it can't find stops it, and you finish the post");
   const st_ = await runHelper("stats", { url: base + "/stats-page" });
   ok(JSON.stringify(st_.find((m) => m.state === "stats")) === '{"state":"stats","views":214,"likes":12}' && st_.at(-1)?.state === "closed", `stats: reads the listing's own numbers, not the page's other ones (${JSON.stringify(st_)})`);
+  const sold_ = await runHelper("stats", { url: base + "/sold-page" });
+  ok(sold_.find((m) => m.state === "stats")?.page === "sold", `stats: a page that says Sold is reported (${JSON.stringify(sold_)})`);
+  const gone_ = await runHelper("stats", { url: base + "/no-such-listing" });
+  ok(gone_.find((m) => m.state === "stats")?.page === "gone", `stats: a missing page is reported as gone (${JSON.stringify(gone_)})`);
+  const busy_ = await runHelper("stats", { url: base + "/busy" });
+  ok(!busy_.some((m) => m.page) && busy_.at(-1)?.state === "error", `stats: a busy marketplace (429) isn't taken as gone (${JSON.stringify(busy_)})`);
   site.close();
 }
 

@@ -29,7 +29,8 @@
 //   POST   /api/closet/items/<id>/unsold        undo a sale (marked by mistake): it and its listings go back as they were
 //   POST   /api/closet/items/<id>/platform/<p> {state: live|removed|off, url?}   what you did yourself on a marketplace
 //   POST   /api/closet/items/<id>/open/<p>      open your listing in the helper's signed-in window (to take it down)
-//   POST   /api/closet/settings {prefix?, modes?, autoFill?, showRef?}
+//   POST   /api/closet/settings {prefix?, modes?, autoFill?, showRef?, auto?: {stats?, review?, reviewsPerDay?, notify?}}
+//   POST   /api/closet/notify/test              a test message to your phone (Settings › Autopilot)
 //   POST   /api/closet/signin/<p>               a sign-in window for that marketplace (on this computer); how it went
 //                                               comes back in info.platforms[p].signin
 //   POST   /api/closet/browser/setup            download the posting browser again (server/browser.js)
@@ -47,6 +48,16 @@
 //   kit (Vinted's only mode: its October 2026 terms ban third-party listing apps): the site gives you the text to
 //     copy and the photos to save, opens Vinted, and you paste the listing link back.
 // Sold anywhere → the item is sold, and every other live listing turns "Take down" until you confirm it's down.
+//
+// Autopilot (settings.auto; runs every 15 minutes while the Closet is on, see tick()):
+//   fill:   photos added and nothing filled in yet (or a new tag or flaw photo on an item not yet listed): the AI fills
+//           it in a few seconds after the last photo, even if the page was closed
+//   stats:  once a day the helper reads every live listing out of sight: views, likes, offers, and whether the page
+//           says sold or is gone (a listing to take down that's gone is marked taken down; a page that says sold
+//           asks you to confirm the sale)
+//   review: listings up two weeks or more get the AI's deeper look, each at most once a week, reviewsPerDay a day
+//   notify: an ntfy topic (ntfy.sh, or your own https server): a message on your phone when something sells, needs
+//           you or has new advice
 import { STATE, browserDir } from "./paths.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -65,11 +76,13 @@ import { createClosetMail } from "./mail.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
 const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
+const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "" };
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
 export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, log = (...a) => console.log("[closet]", ...a),
   ai = null, chatgpt = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
+  fetchImpl = (...a) => globalThis.fetch(...a), autoFillWait = 8000, tickMs = 15 * 60_000,
   canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
   const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
   const JOBS = path.join(STATE, "jobs");
@@ -93,6 +106,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     try { s = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
     if (!s || typeof s !== "object" || !Array.isArray(s.items)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
     s.settings = { prefix: "CL", modes: { ...DEFAULT_MODES }, autoFill: true, showRef: true, ...s.settings };
+    s.settings.auto = { ...AUTO_DEFAULT, ...(s.settings.auto || {}) };
+    s.autoRan ||= {};
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
     s.unmatched ||= []; s.seenMail ||= [];
@@ -128,6 +143,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p), signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
+        auto: { statsAt: st.autoRan.stats || null, reviewsToday: st.autoRan.reviewDay === now().toISOString().slice(0, 10) ? st.autoRan.reviews || 0 : 0 },
       },
     };
   }
@@ -170,12 +186,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
     // cut: true (done), false (failed: msg says why), "working", or null (a flaw or tag photo: kept as taken)
     it.photos.push({ id: pid, cut: role === "item" ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "" });
+    if (role !== "item") it.photosChanged = now().toISOString(); // a new tag or flaw photo: worth filling in again
     // the cover is the piece: a tag or flaw photo is the cover only until the first photo of the piece arrives
     const cover = it.photos.find((p) => p.id === it.cover);
     if (!cover || (roleOf(cover) !== "item" && role === "item")) it.cover = pid;
     it.updated = now().toISOString();
     put(it);
     if (role === "item") cutLater(it.id, pid);
+    autoFillSoon(it.id);
     return pid;
   }
   // what a photo shows, and its note. Becoming the piece: its background comes off (again, if it was cut before).
@@ -186,6 +204,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if ("role" in body) {
       if (!PHOTO_ROLES.includes(body.role)) throw Object.assign(new Error("A photo shows the piece (item), a flaw or a tag."), { status: 400 });
       const was = roleOf(p); p.role = body.role;
+      if (body.role !== "item" && was !== body.role) { it.photosChanged = now().toISOString(); autoFillSoon(it.id); }
       if (was === "item" && body.role !== "item") { p.cutKept = p.cut === true; if (p.cut !== "working") p.cut = null; }
       else if (was !== "item" && body.role === "item") {
         if (p.cutKept && fs.existsSync(photoPath(pid, "-cut.png"))) p.cut = true;
@@ -241,7 +260,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
 
   // the AI's deeper look (Insights › Ask AI): why it hasn't sold and what to change
-  async function review(iid) {
+  async function review(iid, auto = false) {
     const it0 = find(iid);
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
@@ -255,8 +274,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const r = await brain.review(photos, reviewBrief(it0, ins));
       const it = find(iid); if (!it) return;
       applyReview(it, r.review, now().toISOString(), AI_NAME[r.provider] || "AI");
-      logTo(it, `Looked over by ${AI_NAME[r.provider] || "AI"}` + (it.review.price ? ` · suggests $${it.review.price}` : ""));
+      logTo(it, `Looked over by ${AI_NAME[r.provider] || "AI"}` + (auto ? " (Autopilot)" : "") + (it.review.price ? ` · suggests $${it.review.price}` : ""));
       put(it);
+      if (auto) notify(`New advice: ${it.title || it.serial}`, it.review.summary, { tags: ["bulb"], itemId: it.id });
       log(`reviewed ${it.serial} (${r.usage?.input || 0} in, ${r.usage?.output || 0} out, ${r.usage?.searches || 0} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;
@@ -265,11 +285,13 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
 
   // the helper reads views, likes and offers from your live listings (headless, with your signed-in profile)
-  function checkStats(it) {
-    const live = PLATFORMS.filter((p) => it.platforms[p].state === "live" && it.platforms[p].url);
-    if (!live.length) throw Object.assign(new Error("It isn't live anywhere with a saved link yet."), { status: 409 });
+  // quiet (Autopilot): no error when there's nothing to read, and a listing already being read is skipped
+  function checkStats(it, quiet = false) {
+    const live = PLATFORMS.filter((p) => ["live", "delist"].includes(it.platforms[p].state) && it.platforms[p].url
+      && !queue.some((j) => j.itemId === it.id && j.platform === p && j.mode === "stats"));
+    if (!live.length) { if (quiet) return []; throw Object.assign(new Error("It isn't live anywhere with a saved link yet."), { status: 409 }); }
     if (cloud) throw Object.assign(new Error("Reading the numbers needs the Closet running on your computer. Type them in instead."), { status: 409 });
-    it.statsCheck = { state: "working", msg: `Reading ${live.map((p) => PLATFORM[p].name).join(" and ")}…`, at: now().toISOString(), left: live.length, found: 0 };
+    it.statsCheck = { state: "working", msg: `Reading ${live.map((p) => PLATFORM[p].name).join(" and ")}…`, at: now().toISOString(), left: live.length, found: 0, ...(quiet ? { quiet: true } : {}) };
     put(it);
     for (const p of live) queue.push({ itemId: it.id, platform: p, mode: "stats", url: it.platforms[p].url });
     next();
@@ -281,16 +303,85 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (m.state === "stats") {
       const nums = Object.fromEntries(["views", "likes", "offers"].filter((k) => Number.isInteger(m[k])).map((k) => [k, m[k]]));
       if (Object.keys(nums).length && statsEntry(it, job.platform, { ...nums, by: "helper" }, now().toISOString()).ok) c.found++;
+      if (m.page === "sold" || m.page === "gone") pageSays(it, job.platform, m.page);
       return put(it);
     }
     if (!["closed", "error", "needs"].includes(m.state) || c.done?.includes(job.platform)) return;
     c.done = [...(c.done || []), job.platform];
     c.left = Math.max(0, (c.left || 1) - 1);
     if (m.state !== "closed") c.problem = m.code === "no-browser" ? "The posting browser isn't set up yet (Settings)." : m.msg || "";
-    if (!c.left) Object.assign(c, { state: c.found ? "done" : "error", at: now().toISOString(),
+    // Autopilot's daily read: a page with no numbers (Grailed shows few) isn't worth a warning every day
+    if (!c.left && c.quiet && !c.found) Object.assign(c, { state: "done", at: now().toISOString(), msg: "" });
+    else if (!c.left) Object.assign(c, { state: c.found ? "done" : "error", at: now().toISOString(),
       msg: c.found ? `Read the numbers from ${c.found} marketplace${c.found === 1 ? "" : "s"}.` : `Couldn't find the numbers on the page${c.problem ? ": " + c.problem : ""}. Type them in instead.` });
     it.statsCheck = c; put(it);
   }
+
+  // the helper found a listing page that says sold, or is gone. A listing you were to take down that's gone: it's
+  // down. Anything else: you confirm (one tap on the home page), since a page can say "sold" about something else.
+  function pageSays(it, p, what) {
+    const s = it.platforms[p], name = PLATFORM[p].name;
+    if (s.state === "delist" && what === "gone") { Object.assign(s, { state: "removed", msg: "", at: now().toISOString() }); logTo(it, `Taken down on ${name} (its page is gone)`); return; }
+    if (it.status === "sold" || s.state !== "live") return;
+    const uid = `page:${it.id}:${p}`;
+    if (st.unmatched.some((u) => u.id === uid)) return;
+    st.unmatched.unshift({ id: uid, where: p, page: what, subject: what === "sold" ? `Your ${name} listing page says it's sold` : `Your ${name} listing page is gone`,
+      price: Number(it.price) || null, at: now().toISOString(), candidates: [it.id] });
+    st.unmatched = st.unmatched.slice(0, 30);
+    notify(what === "sold" ? `Sold on ${name}? ${it.title || it.serial}` : `${name} listing gone: ${it.title || it.serial}`,
+      what === "sold" ? "Its listing page says sold. Open the Closet to confirm." : "Its listing page is gone (sold or taken down?). Open the Closet to check.", { tags: ["warning"], itemId: it.id });
+  }
+
+  // ---------------------------------------------------------------- autopilot
+  const fillTimers = new Map();
+  // fills in an item a few seconds after its last photo: never filled in, or a new tag or flaw photo since (only
+  // before it's listed: a new price on a live listing would differ from the marketplaces')
+  function autoFillSoon(iid) {
+    if (st.settings.autoFill === false || autoFillWait == null || !brain.ready()) return;
+    clearTimeout(fillTimers.get(iid));
+    fillTimers.set(iid, setTimeout(() => {
+      fillTimers.delete(iid);
+      const it = find(iid); if (!it || !it.photos.length || filling.has(iid) || ["listed", "sold", "archived"].includes(it.status)) return;
+      const a = it.ai?.state || "idle";
+      if (a === "idle" || (a === "done" && it.photosChanged && it.photosChanged > it.ai.at)) fill(iid).catch(() => {});
+    }, autoFillWait));
+  }
+  // a message on your phone (ntfy): topic, or a full https URL of your own ntfy server's topic
+  async function notify(title, message, { tags = [], itemId = null } = {}) {
+    const to = String(st.settings.auto?.notify || "").trim();
+    if (!to) return false;
+    const m = /^(https:\/\/[^/]+)\/([A-Za-z0-9_-]{1,64})$/.exec(to);
+    const base = m ? m[1] : "https://ntfy.sh", topic = m ? m[2] : to;
+    try {
+      const r = await fetchImpl(base + "/", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ topic, title: String(title).slice(0, 120), message: String(message || " ").slice(0, 1000), tags, priority: tags.includes("moneybag") ? 4 : 3 }) });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return true;
+    } catch (e) { log("notify failed:", e.message); return false; }
+  }
+  // the 15-minute round: the day's reads of the live listings, and the AI's look at slow ones
+  async function tick() {
+    const a = st.settings.auto, t = now(), out = { stats: 0, reviews: 0 };
+    if (a.stats && !cloud && (!st.autoRan.stats || t - Date.parse(st.autoRan.stats) >= 22 * 3600e3)) {
+      st.autoRan.stats = t.toISOString();
+      for (const it of st.items) if (["listed", "sold"].includes(it.status)) { try { if (checkStats(it, true).length) out.stats++; } catch {} }
+    }
+    if (a.review && brain.ready() && brain.review) {
+      const day = t.toISOString().slice(0, 10);
+      if (st.autoRan.reviewDay !== day) Object.assign(st.autoRan, { reviewDay: day, reviews: 0 });
+      for (const it of st.items) {
+        if (st.autoRan.reviews >= a.reviewsPerDay) break;
+        if (it.status !== "listed" || reviewing.has(it.id) || it.review?.state === "working" || !it.photos.length) continue;
+        if (it.review?.at && t - Date.parse(it.review.at) < 7 * 864e5) continue;
+        if (!["watch", "slow", "stale"].includes(insights(it, { now: t.getTime(), items: st.items }).stage)) continue;
+        st.autoRan.reviews++; out.reviews++;
+        review(it.id, true).catch(() => {});
+      }
+    }
+    changed();
+    return out;
+  }
+  let tickTimer = null, firstTick = null;
 
   // ---------------------------------------------------------------- posting
   function publish(it, which) {
@@ -387,7 +478,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       logTo(it, "Live on " + PLATFORM[job.platform].name);
       it.status = statusFromPlatforms(it);
     } else if (m.state === "review" || m.state === "posting") Object.assign(s, { state: m.state, msg: m.msg || "" });
-    else if (m.state === "needs") Object.assign(s, { state: "needs", need: m.code || (/sign(ed)? in/i.test(m.msg || "") ? "signin" : "check"), msg: m.msg || "Needs you." });
+    else if (m.state === "needs") { Object.assign(s, { state: "needs", need: m.code || (/sign(ed)? in/i.test(m.msg || "") ? "signin" : "check"), msg: m.msg || "Needs you." }); notify(`${PLATFORM[job.platform].name} needs you`, `${it.title || it.serial}: ${s.msg}`, { tags: ["warning"], itemId: it.id }); }
     else if (m.state === "closed") Object.assign(s, { state: "off", msg: "" });
     else if (m.state === "error") Object.assign(s, { state: "error", msg: m.code === "no-browser" ? "The posting browser couldn't start. Press Set up the posting browser in Settings, or post it yourself (copy & paste)." : m.msg || "It didn't work, for no reason the Closet could see. Press Try again." });
     s.at = now().toISOString();
@@ -401,6 +492,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (!r.changed) return it;
     // a queued post for it is dropped
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id) queue.splice(i, 1);
+    st.unmatched = st.unmatched.filter((u) => !(u.page && u.candidates?.includes(it.id))); // its "page says sold" notes are answered
     return put(r.item);
   }
   async function onSale(sale) {
@@ -413,8 +505,12 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         candidates: m.item ? [m.item.id] : m.candidates || [] });
       st.unmatched = st.unmatched.slice(0, 30); changed(); return;
     }
-    if (m.item) sold(m.item, sale.where, sale.price, `found in the sale e-mail by its ${{ serial: "serial number", link: "listing link", title: "title" }[m.how] || m.how}`);
-    else {
+    if (m.item) {
+      const it = sold(m.item, sale.where, sale.price, `found in the sale e-mail by its ${{ serial: "serial number", link: "listing link", title: "title" }[m.how] || m.how}`);
+      const down = PLATFORMS.filter((p) => it.platforms[p].state === "delist").map((p) => PLATFORM[p].name);
+      notify(`Sold on ${PLATFORM[sale.where]?.name || "a marketplace"}: ${it.title || it.serial}`, (sale.price ? `For $${sale.price}. ` : "") + (down.length ? `Take it down on ${down.join(" and ")}.` : "Ship it!"), { tags: ["moneybag"], itemId: it.id });
+    } else {
+      notify(`A sale e-mail needs you`, `The Closet couldn't tell which item sold on ${PLATFORM[sale.where]?.name || "a marketplace"}. Open the Closet to pick it.`, { tags: ["moneybag"] });
       st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, candidates: m.candidates || [] });
       st.unmatched = st.unmatched.slice(0, 30);
     }
@@ -509,7 +605,22 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         }
         if (body.autoFill !== undefined) st.settings.autoFill = !!body.autoFill;
         if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
+        if (body.auto && typeof body.auto === "object") {
+          const a = { ...st.settings.auto }, b2 = body.auto;
+          for (const k of ["stats", "review"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          if (b2.reviewsPerDay !== undefined) { const n = Number(b2.reviewsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Reviews a day: 0 to 10." }); a.reviewsPerDay = n; }
+          if (b2.notify !== undefined) {
+            const v = String(b2.notify || "").trim();
+            if (v && !/^[A-Za-z0-9_-]{6,64}$/.test(v) && !/^https:\/\/[a-z0-9.-]+(:\d+)?\/[A-Za-z0-9_-]{1,64}$/i.test(v)) return send(400, { ok: false, error: "A topic is 6-64 letters, numbers, - or _ (or your own server's https://…/topic)." });
+            a.notify = v;
+          }
+          st.settings.auto = a;
+        }
         changed(); return send(200, { ok: true, settings: st.settings });
+      }
+      if (a === "notify" && b === "test" && req.method === "POST") {
+        if (!st.settings.auto.notify) return send(409, { ok: false, error: "Type a topic first." });
+        return (await notify("Closet test", "Messages from your Closet will show up here.", { tags: ["wave"] })) ? send(200, { ok: true }) : send(502, { ok: false, error: "Couldn't reach the message service. Check the topic and the internet connection." });
       }
       if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
@@ -541,7 +652,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (a === "unmatched" && b && req.method === "POST") {
         const u = st.unmatched.find((x) => x.id === decodeURIComponent(b));
         if (!u) return send(404, { ok: false, error: "Already handled." });
-        if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, "sale e-mail, matched by you"); }
+        if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, u.page ? "its listing page, confirmed by you" : "sale e-mail, matched by you"); }
         st.unmatched = st.unmatched.filter((x) => x !== u); changed();
         return send(200, { ok: true });
       }
@@ -626,9 +737,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   return {
     handle, view, flush,
-    start() { mail.start(); },
+    start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => tick().catch(() => {}), tickMs); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
     checkMail() { return mail.check().catch(() => {}); },
-    stop() { mail.stop(); flush(); for (const r of sse) try { r.end(); } catch {} },
-    _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf },
+    stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); for (const t of fillTimers.values()) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
+    _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf, tick, notify },
   };
 }

@@ -11,7 +11,8 @@
 //           Post. When the page turns into a listing, the link is sent back. (The default.)
 //   auto:   the same, then presses Post itself, but only when every field was found; otherwise it falls back to assist.
 //   open:   opens a page (your listing) and waits for you to close the window.
-//   stats:  opens your listing without a window (headless), reads the views, likes and offers the page shows, closes.
+//   stats:  opens your listing without a window (headless), reads the views, likes and offers the page shows, and
+//           whether it says sold or is gone (readPage), closes.
 //           The marketplaces show few numbers: Depop shows likes (views only on boosted listings), Vinted shows
 //           favourites ("interested"), Grailed hides most. Not checked against the live sites (docs/RESEARCH.md).
 // Prints one JSON line per step: { state: posting|review|live|needs|error|closed|stats, msg, url?, filled?, missed?,
@@ -70,6 +71,15 @@ async function fillField(page, el, value) {
   if (await sug.isVisible().catch(() => false)) await sug.click().catch(() => {});
   return true;
 }
+// what a listing page says about itself: "sold" (Sold, Sold out, This item has sold…), "gone" (404, removed, no longer
+// available), or null (still for sale, as far as the text shows). Only the page's main part is read.
+export function readPage(text, status = 200) {
+  if (status === 404 || status === 410) return "gone";
+  const t = String(text || "");
+  if (/\b(this (item|listing) (is|was|has been) (removed|deleted)|no longer available|page (not found|doesn't exist|does not exist)|couldn't find (that|this) (page|item))\b/i.test(t)) return "gone";
+  if (/^\s*sold\s*$/im.test(t) || /\b(this (item|listing) (is|has|has been) sold|item (is )?sold|sold out|marked as sold)\b/i.test(t)) return "sold";
+  return null;
+}
 // the counts a listing page's text shows: "124 views", "Views 124", "9 likes", "1.2k favourites", "3 members interested"
 export function readCounts(text) {
   const t = String(text || "").replace(/\u00a0/g, " ");
@@ -117,10 +127,20 @@ export async function runJob(job) {
   };
   try {
     if (job.mode === "stats") {
-      await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 });
+      // an empty 404/410 makes Chromium throw (ERR_HTTP_RESPONSE_CODE_FAILURE) instead of showing a page: that's gone too
+      let resp, status = 0;
+      page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
+      try { resp = await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 45000 }); }
+      catch (e) {
+        if (!/ERR_HTTP_RESPONSE_CODE_FAILURE/.test(e.message)) throw e;
+        if (status === 404 || status === 410) say({ state: "stats", page: "gone" }); // a 429 or 500 says nothing about the listing
+        await ctx.close().catch(() => {});
+        return say({ state: status === 404 || status === 410 ? "closed" : "error", msg: status === 404 || status === 410 ? "" : `The page answered ${status || "nothing"}.` });
+      }
       await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
       const text = await page.evaluate(() => document.querySelector("main")?.innerText || document.body?.innerText || "").catch(() => "");
-      say({ state: "stats", ...readCounts(text) });
+      const said = readPage(text, resp?.status() || 200);
+      say({ state: "stats", ...readCounts(text), ...(said ? { page: said } : {}) });
       await ctx.close().catch(() => {});
       return say({ state: "closed", msg: "" });
     }

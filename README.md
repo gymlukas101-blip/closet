@@ -128,6 +128,72 @@ Every item has an **Insights** tab next to **Details**:
 The rules and where they come from are in `web/insights.js` and docs/RESEARCH.md ("Insights"). Days to sell and likes
 per view are resellers' rules of thumb, not marketplace data.
 
+## Autopilot: what it does by itself
+
+While the Closet is on, it works by itself. Every switch is under **Settings › Autopilot**.
+
+- **Fills in new items.** A few seconds after the photos, the AI writes the title, description and price. It does this
+  again after a new tag or wear photo, until the item is listed. Your own edits are kept.
+- **Reads views and likes every day.** On the Closet computer, it opens each live listing once a day without a window
+  and saves its numbers, so Insights fills itself in. If a listing page says **Sold**, it asks you once to confirm
+  ("Sold on Depop? Yes, it sold"). If a page you were going to take down is gone, it marks it taken down.
+- **Looks at slow listings.** After two weeks without a sale, the AI looks at a listing and says what to change: a
+  better title, a price, photos to add. Each item is looked at once a week at most, and only a few items a day
+  (1 to 10, your pick; each look uses your ChatGPT plan).
+- **Finds sales in your e-mail** (every 5 minutes) and marks the item sold everywhere. Then it tells you where to take
+  the item down.
+- **Messages on your phone** through ntfy (free): when something sells and where to take it down, when a sale e-mail
+  or a listing page needs you, when a post needs you (to sign in, or to solve a security check), and when there's new
+  advice. To set it up:
+  1. Get the ntfy app (App Store or Google Play).
+  2. In the Closet, tap **Make one** and **Save**.
+  3. In the app, tap **+** and subscribe to the same topic name.
+  4. Tap **Send a test**.
+
+  Anyone who knows the topic name can read the messages, so keep the long made-up one. If you run your own ntfy
+  server, type its address and topic instead (`https://ntfy.example.com/mytopic`).
+
+What still needs you, and why, is in docs/AUTONOMY.md. In short:
+
+- Pressing Post: the marketplaces don't let apps post for you, and Vinted bans listing apps.
+- Signing in and solving security checks.
+- Taking a sold item down on the other marketplaces.
+- Shipping.
+
+## Run it from Claude (MCP)
+
+`server/mcp.js` lets Claude Desktop or Claude Code see and run your Closet by chat. For example: "what hasn't sold in
+a month?", "add the photos in Downloads as a new item", "cut the Champion hoodie to $45", "post it to Depop", "the
+Levi's sold on Grailed for $60". It works with the Closet that's already running on this computer, so you see
+every change in the site at once.
+
+- **Claude Desktop**: Settings › Developer › Edit Config, and add:
+  ```json
+  { "mcpServers": { "closet": { "command": "node", "args": ["C:\\Users\\you\\Closet\\server\\mcp.js"] } } }
+  ```
+  (Use the folder the Closet is in, and keep the double backslashes.) Then restart Claude Desktop.
+- **Claude Code**: `claude mcp add closet -- node /path/to/closet/server/mcp.js`
+
+Its tools:
+
+| Tool | What it does |
+|---|---|
+| `closet_overview` | An overview of the Closet: what needs you, any advice, and the Autopilot switches |
+| `closet_list_items` | Finds items |
+| `closet_get_item` | One item, with its Insights |
+| `closet_add_item` | Adds a new item from photos |
+| `closet_add_photos` | Adds photos to an item |
+| `closet_update_item` | Changes an item's details |
+| `closet_ask_ai` | Asks the AI to fill in or review an item |
+| `closet_post` | Posts an item |
+| `closet_mark_sold` | Marks an item sold |
+| `closet_set_listing` | Records a listing you made, or took down, yourself |
+| `closet_numbers` | Records or reads an item's views and likes |
+| `closet_answer_sale_note` | Answers a sale note |
+
+It asks before posting, marking an item sold or changing a live price. ChatGPT can't use it yet: ChatGPT needs a
+connector that's on the internet, and the Closet stays on your computer.
+
 ## Labels and serial numbers
 
 Every item gets a serial number (like CL-26-0001; change the letters in Settings › Serial numbers). **Print label**
@@ -180,7 +246,7 @@ this computer only, start with `CLOSET_PHONE=off`.
 
 ```
 server/main.js       the server: the site, the API, the phone link, QR codes
-server/closet.js     the inventory: items, photos, filling, posting queue, sales (routes listed at the top)
+server/closet.js     the inventory: items, photos, filling, posting queue, sales, Autopilot (routes listed at the top)
 server/browser.js    sets up the posting browser (Playwright's Chromium) the first time it's needed
 server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom, sale e-mails), checked before saving
 server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
@@ -188,7 +254,8 @@ server/logos.js      brand and marketplace logos (web/brands.js lists them)
 server/ai.js         fills in the listing from the photos with a web price search: ChatGPT, else OpenAI, else Claude
 server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use
 server/mail.js       sale e-mails over IMAP
-server/post.mjs      the posting helper (Playwright, your signed-in browser profile)
+server/post.mjs      the posting helper (Playwright, your signed-in browser profile); also reads a listing's numbers
+server/mcp.js        the Closet as an MCP server for Claude (stdio, no dependencies)
 server/paths.js      where your data lives
 web/                 the site (no build step): index.html, app.js, app.css
 web/logic.js         rules shared by the site and the server: items, fees, listings per marketplace, sale matching
