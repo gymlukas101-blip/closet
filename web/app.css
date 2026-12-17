@@ -66,6 +66,8 @@ svg { width: 1em; height: 1em; flex: none; }
 .alert.bad .dot { background: var(--red); box-shadow: 0 0 0 4px color-mix(in srgb, var(--red) 18%, transparent); }
 .alert p { margin: 0; flex: 1; font-size: 15px; } .alert p small { display: block; color: var(--label2); font-size: 13px; }
 .alert-act { display: flex; gap: 8px; align-items: center; flex: none; }
+/* three buttons don't fit beside the words on a phone: they go underneath */
+.alert.wide { flex-wrap: wrap; } .alert.wide .alert-act { flex-basis: 100%; padding-left: 22px; flex-wrap: wrap; }
 .alert-act select { max-width: 280px; min-width: 0; padding: 7px 10px; border-radius: 10px; border: 0; background: var(--fill); font-size: 15px; }
 .alert.unmatched p { min-width: 0; }
 @media (max-width: 700px) { .alert.unmatched { flex-wrap: wrap; } .alert.unmatched .alert-act { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
@@ -616,3 +618,36 @@ details.more[open] > .group { animation: siwc-in .4s var(--pop); }
 .pdot.warn .pl-img, .pdot.sold .pl-img { opacity: .9; filter: none; }
 .pdot.warn { box-shadow: 0 0 0 2px var(--orange); } .pdot.sold { box-shadow: 0 0 0 2px var(--label); }
 .kit .cell input { text-align: left; }
+
+/* ---------- "You aren't signed in yet" pop-up (AI and marketplaces) */
+.siwc-mark { width: 20px; height: 20px; flex: none; }
+.siwc.claude { background: var(--bg2); color: var(--label); margin-top: 0; box-shadow: inset 0 0 0 1.5px var(--sep); }
+.siwc.claude:hover { box-shadow: inset 0 0 0 1.5px #d97757, 0 6px 18px rgba(217,119,87,.18); }
+.siwc.claude[aria-expanded="true"] { box-shadow: inset 0 0 0 2px #d97757; }
+@media (prefers-color-scheme: dark) { .siwc.claude { background: var(--bg2); color: var(--label); } }
+.siwc.plat { background: var(--c); color: #fff; }
+@media (prefers-color-scheme: dark) { .siwc.plat { background: var(--c); color: #fff; } }
+.gate-or { display: flex; align-items: center; gap: 10px; margin: 14px 4px; color: var(--label3); font-size: 13px; }
+.gate-or::before, .gate-or::after { content: ""; flex: 1; height: 1px; background: var(--sep); }
+dialog.gate { border: 0; padding: 0; background: transparent; max-width: min(420px, calc(100vw - 24px)); width: 100%; color: var(--label); overflow: visible; }
+dialog.gate::backdrop { background: rgba(0,0,0,.38); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: gate-fade .3s var(--ease); }
+dialog.gate[open] .gate-card { animation: gate-in .45s var(--spring); }
+.gate-card { background: var(--bg2); border-radius: var(--r); padding: 26px 20px 14px; box-shadow: 0 30px 80px rgba(0,0,0,.3); max-height: calc(100dvh - 32px); overflow: auto; }
+.gate-card h2 { font-size: 21px; font-weight: 700; letter-spacing: -.3px; text-align: center; margin: 14px 0 6px; }
+.gate-p { color: var(--label2); font-size: 15px; line-height: 1.4; text-align: center; margin: 0 4px 6px; }
+.gate-p.sm { font-size: 13px; } .gate-p.warn { color: var(--orange); font-size: 13px; }
+.gate-logos { display: flex; justify-content: center; gap: 10px; }
+.gate-logos .gl { width: 52px; height: 52px; border-radius: 15px; display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+.gate-logos .gl svg { width: 30px; height: 30px; }
+.gate-logos .gl.oa { background: #000; color: #fff; } .gate-logos .gl.cl { background: #faf0eb; }
+@media (prefers-color-scheme: dark) { .gate-logos .gl.oa { background: #fff; color: #000; } .gate-logos .gl.cl { background: #2b211d; } }
+.gate-logos .gate-pl { width: 56px; height: 56px; border-radius: 15px; font-size: 24px; box-shadow: 0 6px 18px rgba(0,0,0,.14); }
+.gate-x { display: block; margin: 10px auto 0; font-size: 15px; }
+.ck-steps { margin-top: 12px; padding: 14px; border-radius: var(--r-s); background: var(--fill2); font-size: 14px; animation: siwc-in .35s var(--pop); }
+.ck-steps ol { margin: 0 0 10px; padding-left: 20px; line-height: 1.5; } .ck-steps a { color: var(--blue); font-weight: 600; text-decoration: none; }
+.ck-row { display: flex; gap: 8px; } .ck-row input { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border-radius: 10px; border: 0; background: var(--bg2); color: var(--label); font-size: 16px; box-shadow: inset 0 0 0 1px var(--sep); }
+.ck-row input:focus { outline: none; box-shadow: inset 0 0 0 2px #d97757; }
+.ck-foot { display: block; color: var(--label2); font-size: 12px; line-height: 1.4; margin-top: 10px; }
+@keyframes gate-in { from { opacity: 0; transform: translateY(18px) scale(.96); } }
+@keyframes gate-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { dialog.gate[open] .gate-card, dialog.gate::backdrop, .ck-steps { animation: none; } }

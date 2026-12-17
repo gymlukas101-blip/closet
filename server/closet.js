@@ -69,7 +69,7 @@ import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listi
 import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
-import { createClosetAI, aiError, MODEL } from "./ai.js";
+import { createClosetAI, aiError, aiNeedsSignIn, MODEL } from "./ai.js";
 const AI_NAME = { chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" };
 import { createClosetMail } from "./mail.js";
 import { createComps, queryFor } from "./comps.js";
@@ -253,9 +253,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
     if (filling.has(iid)) return;
-    if (!brain.ready()) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it fills this in."), { status: 409 });
+    if (!brain.ready()) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it fills this in."), { status: 409, need: "ai" });
     filling.add(iid);
-    it0.ai = { ...it0.ai, state: "working", msg: "", at: now().toISOString() }; put(it0);
+    it0.ai = { ...it0.ai, state: "working", msg: "", need: "", at: now().toISOString() }; put(it0);
     try {
       // the original photos: labels and tags read best before the cut-out
       const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
@@ -267,7 +267,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       log(`filled ${it.serial} (${r.usage.input} in, ${r.usage.output} out, ${r.usage.searches} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;
-      it.ai = { ...it.ai, state: "error", msg: aiError(e), at: now().toISOString() }; put(it);
+      it.ai = { ...it.ai, state: "error", msg: aiError(e), need: aiNeedsSignIn(e) ? "ai" : "", at: now().toISOString() }; put(it);
     } finally { filling.delete(iid); }
   }
 
@@ -276,10 +276,10 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const it0 = find(iid);
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
-    if (!brain.ready() || !brain.review) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it can look at this listing."), { status: 409 });
+    if (!brain.ready() || !brain.review) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it can look at this listing."), { status: 409, need: "ai" });
     if (reviewing.has(iid)) return;
     reviewing.add(iid);
-    it0.review = { ...(it0.review || {}), state: "working", msg: "", started: now().toISOString() }; put(it0);
+    it0.review = { ...(it0.review || {}), state: "working", msg: "", need: "", started: now().toISOString() }; put(it0);
     try {
       const ins = insights(it0, { now: now().getTime(), items: st.items });
       const photos = orderedPhotos(it0).map((p) => ({ path: photoPath(p.id, ".jpg"), mime: "image/jpeg", role: roleOf(p), note: p.note || "" }));
@@ -292,7 +292,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       log(`reviewed ${it.serial} (${r.usage?.input || 0} in, ${r.usage?.output || 0} out, ${r.usage?.searches || 0} searches)`);
     } catch (e) {
       const it = find(iid); if (!it) return;
-      it.review = { ...(it.review || {}), state: "error", msg: aiError(e) }; put(it);
+      it.review = { ...(it.review || {}), state: "error", msg: aiError(e), need: aiNeedsSignIn(e) ? "ai" : "" }; put(it);
     } finally { reviewing.delete(iid); }
   }
 
@@ -710,7 +710,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   async function handle(req, res, parts) {
     const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(obj)); };
-    const fail = (e) => send(e.status || 400, { ok: false, error: e.message });
+    const fail = (e) => send(e.status || 400, { ok: false, error: e.message, ...(e.need ? { need: e.need } : {}) });
     try {
       const [, , a, b, c, d, e2] = parts; // api closet a b c d
       if (req.method === "GET") {
@@ -850,13 +850,13 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (c === "stats" && d === "check" && req.method === "POST") return send(200, { ok: true, platforms: checkStats(it) });
       if (c === "review" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
-        if (!brain.ready() || !brain.review) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it can look at this listing." });
+        if (!brain.ready() || !brain.review) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it can look at this listing.", need: "ai" });
         review(it.id).catch(() => {});
         return send(202, { ok: true });
       }
       if (c === "fill" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
-        if (!brain.ready()) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it fills this in." });
+        if (!brain.ready()) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it fills this in.", need: "ai" });
         fill(it.id).catch(() => {});
         return send(202, { ok: true });
       }
@@ -916,7 +916,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   }
 
   return {
-    handle, view, flush,
+    handle, view, flush, push, // push: send the state again (a sign-in or key changed what the AI can do)
     start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => tick().catch(() => {}), tickMs); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
     checkMail() { return mail.check().catch(() => {}); },
     stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); clearTimeout(downTimer); for (const t of [...fillTimers.values(), ...priceTimers.values()]) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },

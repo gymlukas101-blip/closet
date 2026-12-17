@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "closet-openai-"));
 process.env.CLOSET_HOME = path.join(TMP, "home");
 const { createChatGPT, respond, pickModel, fetchModels, errorFrom } = await import("../server/openai.js");
-const { createClosetAI, aiError } = await import("../server/ai.js");
+const { createClosetAI, aiError, aiNeedsSignIn } = await import("../server/ai.js");
 const { createSettings } = await import("../server/settings.js");
 
 let pass = 0, fail = 0;
@@ -223,12 +223,20 @@ const gpt = createChatGPT({ read: st.read, update: st.update, issuer: ISS, api: 
   const rf = fake.tokenCalls.at(-1);
   ok(rf.client_id === fake.issued && rf.resource === "https://api.openai.com/v1" && !rf.client_secret, "the refresh names the Closet and the API");
 
+  // the weekly keep-alive: nothing while the last refresh is recent; a refresh once it's a week old
+  const calls0 = fake.tokenCalls.length;
+  ok((await gpt.keepAlive()) === false && fake.tokenCalls.length === calls0, "a sign-in refreshed lately is left alone");
+  ok(cfg().chatgpt.refreshedAt > Date.now() - 60e3, "a refresh notes when it happened");
+  st.update((c) => { c.chatgpt.refreshedAt = Date.now() - 8 * 864e5; });
+  const old = cfg().chatgpt.refresh;
+  ok((await gpt.keepAlive()) === true && cfg().chatgpt.refresh !== old && cfg().chatgpt.refreshedAt > Date.now() - 60e3, "a sign-in unused for a week is refreshed, so it doesn't lapse");
+
   fake.tokenFail = { status: 429, error: "rate_limit_exceeded" };
   try { await gpt.token(true); ok(false, "429 refresh throws"); } catch { ok(!cfg().chatgpt.broken, "a busy sign-in server doesn't end the sign-in"); }
   fake.tokenFail = { status: 403, error: "" };
   try { await gpt.token(true); ok(false, "403 refresh throws"); } catch { ok(!cfg().chatgpt.broken, "a blocked or odd answer from the sign-in server doesn't end the sign-in"); }
   fake.tokenFail = { status: 400, error: "refresh_token_expired" };
-  try { await gpt.token(true); ok(false, "expired refresh throws"); } catch (e) { ok(e.status === 401 && /Sign in again/.test(e.message), "an ended sign-in says to sign in again"); }
+  try { await gpt.token(true); ok(false, "expired refresh throws"); } catch (e) { ok(e.status === 401 && /Sign in again/.test(e.message), "an ended sign-in says to sign in again"); ok(aiNeedsSignIn(e), "…and opens the sign-in pop-up on the site"); }
   ok(cfg().chatgpt.broken === true && gpt.status().connected === false && gpt.status().broken === true, "…and Settings shows it");
   await browse((await gpt.start()).url);
   ok(gpt.status().connected && !cfg().chatgpt.broken, "signing in again clears it");
@@ -374,7 +382,8 @@ const photo = path.join(TMP, "p.jpg"); fs.writeFileSync(photo, Buffer.from([0xff
   delete process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_AUTH_TOKEN; delete process.env.ANTHROPIC_PROFILE; process.env.HOME = TMP;
   ok(none.provider() === null && none.ready() === false, "nothing connected: not ready");
   for (const [k2, v] of Object.entries({ ANTHROPIC_API_KEY: savedEnv.k, ANTHROPIC_AUTH_TOKEN: savedEnv.t, ANTHROPIC_PROFILE: savedEnv.p, HOME: savedEnv.h })) if (v !== undefined) process.env[k2] = v;
-  ok(aiError(new Error("Could not resolve authentication method")) === "No AI connected yet. Sign in with ChatGPT in Settings.", "the no-AI message points at Sign in with ChatGPT");
+  ok(aiError(new Error("Could not resolve authentication method")) === "No AI connected yet. Sign in to ChatGPT or Claude.", "the no-AI message points at signing in");
+  ok(aiNeedsSignIn(new Error("Could not resolve authentication method")) && !aiNeedsSignIn(new Error("socket hang up")), "only a missing or ended sign-in asks to sign in");
   ok((fs.statSync(cfgPath).mode & 0o077) === 0 || process.platform === "win32", "config.json stays owner-only");
   srv.close();
 }

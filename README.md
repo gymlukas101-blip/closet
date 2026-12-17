@@ -36,17 +36,33 @@ origin**. For bigger changes, make a branch first (**Branch › New branch**) an
 
 | What | Why | How |
 |---|---|---|
-| **ChatGPT** | Fills in listings and researches prices, on your ChatGPT plan | Press **Sign in with ChatGPT** on the computer the Closet runs on (see below) |
+| **ChatGPT or Claude** | Fills in listings and researches prices | Press **Continue with ChatGPT** on the computer the Closet runs on, or **Connect Claude** (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent. For an e-mail provider the Closet doesn't know, a **Mail server** box appears: ask your provider for its IMAP server name |
-| **Marketplaces** | Posting to Depop and Grailed | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
+| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
 
-## Sign in with ChatGPT
+## Signing in, once
+
+When something needs a sign-in that's missing or has ended, a pop-up says so and signs you in right there. Then it
+does what you asked. This happens for:
+
+- the AI (Fill in, Ask AI, or adding photos with no AI connected yet);
+- a marketplace (Post, Take down, or when Autopilot finds a marketplace signed the Closet out).
+
+Sign-ins are kept as long as each service allows:
+
+- **ChatGPT:** the Closet refreshes the sign-in by itself before it runs out, and at least once a week while it sits
+  unused, so it doesn't lapse.
+- **Claude:** the key stays until you remove it.
+- **Depop, Grailed and Vinted:** each has its own browser window that keeps its cookies. Never clear them, and tick
+  "Remember me" if the site asks.
+
+## Continue with ChatGPT
 
 The Closet uses your ChatGPT Plus or Pro plan to read the photos and price each item: no API key and no separate bill.
 
-1. On the computer the Closet runs on, open Settings and press **Sign in with ChatGPT**.
+1. On the computer the Closet runs on, open Settings and press **Continue with ChatGPT**.
 2. A small window opens on OpenAI's own sign-in page. Choose **Continue with Google** (or Apple, Microsoft or your
    e-mail) and sign in there, then allow the Closet to use your ChatGPT plan.
 3. The window closes by itself and Settings shows your name. Your phone uses the same sign-in from then on.
@@ -60,8 +76,21 @@ Your password only ever goes to OpenAI or Google; the Closet never sees it. It k
 - **Model:** Settings › Model. *Automatic* uses the newest full-size GPT model your plan offers.
 - **Why on the computer:** OpenAI sends the sign-in back to `http://127.0.0.1:5191` on that computer (port 5191
   must be free; another free port is used if it isn't).
-- **No ChatGPT plan?** Settings › Other ways to connect takes an OpenAI API key (platform.openai.com, billed per use)
-  or a Claude API key. The Closet uses ChatGPT first, then the OpenAI key, then Claude.
+- **No ChatGPT plan?** Use **Connect Claude** (below), or Settings › Other ways to connect takes an OpenAI API key
+  (platform.openai.com, billed per use). The Closet uses ChatGPT first, then the OpenAI key, then Claude.
+
+## Connect Claude
+
+Anthropic doesn't let other apps sign in with a Claude.ai plan (Pro, Max), so Claude connects with a key from the
+Claude Console. It works from the phone too.
+
+1. Press **Connect Claude**, then **Open the Claude Console**, and sign in there (Google works).
+2. Press **Create key**, name it Closet, and copy it.
+3. Paste it into the pop-up and press **Connect**. The Closet checks the key with Anthropic before saving it.
+
+The key is billed by Anthropic, a few cents an item. Claude Max or Ultra plans may include monthly API credits
+(claude.ai › Settings › Billing). On the Closet's computer, `ant auth login` (Anthropic's command-line sign-in) also
+works instead of a key.
 
 This uses OpenAI's self-serve "Sign in with ChatGPT" for free apps that run on your own computer. If the Closet is
 ever sold or hosted on a server for others, OpenAI asks for its partner program instead.
@@ -140,8 +169,18 @@ While the Closet is on, it works by itself. Every switch is under **Settings ›
 - **Looks at slow listings.** After two weeks without a sale, the AI looks at a listing and says what to change: a
   better title, a price, photos to add. Each item is looked at once a week at most, and only a few items a day
   (1 to 10, your pick; each look uses your ChatGPT plan).
-- **Finds sales in your e-mail** (every 5 minutes) and marks the item sold everywhere. Then it tells you where to take
-  the item down.
+- **Finds sales in your e-mail** (every 5 minutes) and marks the item sold everywhere.
+- **Takes a sold item down on the other marketplaces** (Depop and Grailed), 10 minutes after the sale, so a sale
+  marked by mistake can still be undone. Vinted: it tells you to take it down yourself. If a marketplace signed the
+  Closet out, the sign-in pop-up asks you to sign in, and it carries on.
+- **Keeps live prices in step.** Change the price in the Closet and it changes on Depop and Grailed in a small window.
+  Vinted: it says the price to type, and you press **Done**.
+- **Price cuts.** When an item has been listed 7 days or more and Insights says to drop the price, the home screen
+  (and your phone) asks: **Cut to $X?** One tap cuts it. Set **Price cuts** to *By itself* and it cuts on its own:
+  at most 20% at a time, a few items a day, never below "Lowest you'd take". *Off* stops both.
+- **Looks up what really sold on Grailed.** After the AI fills an item in, and weekly while it's for sale, it reads
+  Grailed's public sold listings for the same brand and kind (signed out, so your account isn't involved). Insights
+  uses these real sales first.
 - **Messages on your phone** through ntfy (free): when something sells and where to take it down, when a sale e-mail
   or a listing page needs you, when a post needs you (to sign in, or to solve a security check), and when there's new
   advice. To set it up:
@@ -157,7 +196,7 @@ What still needs you, and why, is in docs/AUTONOMY.md. In short:
 
 - Pressing Post: the marketplaces don't let apps post for you, and Vinted bans listing apps.
 - Signing in and solving security checks.
-- Taking a sold item down on the other marketplaces.
+- Taking a sold item down on Vinted.
 - Shipping.
 
 ## Run it from Claude (MCP)
@@ -215,6 +254,10 @@ address is sent. A brand it doesn't know shows its name in text. The list is `DO
 
 Brands' own typefaces are licensed and can't be shipped with the app; wordmark logos (Zara, Dior, H&M…) show the
 name in the brand's real lettering instead. Logos are the brands' trademarks, shown only to name an item's brand.
+
+The sign-in buttons show the OpenAI and Claude marks unaltered (from [LobeHub Icons](https://github.com/lobehub/lobe-icons),
+MIT; `AI_LOGOS` in `web/brands.js`). They are OpenAI's and Anthropic's trademarks and don't mean either endorses the
+Closet.
 
 ## Your data
 

@@ -519,7 +519,12 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const ni = (await (await fetch(NB + "/api/closet/items", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()).item.id;
   await fetch(`${NB}/api/closet/items/${ni}/photos`, { method: "POST", headers: { "content-type": "image/jpeg" }, body: JPG });
   const nf = await fetch(`${NB}/api/closet/items/${ni}/fill`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-  ok(nf.status === 409 && /Connect ChatGPT/.test((await nf.json()).error) && noAI.view().items[0].ai.state === "idle", "no AI connected: Fill in says to connect ChatGPT and the item stays calm");
+  const nfj = await nf.json();
+  ok(nf.status === 409 && /Connect ChatGPT/.test(nfj.error) && noAI.view().items[0].ai.state === "idle", "no AI connected: Fill in says to connect ChatGPT and the item stays calm");
+  ok(nfj.need === "ai", "…and says an AI sign-in is what's missing (the site opens the sign-in pop-up)");
+  const nr = await fetch(`${NB}/api/closet/items/${ni}/review`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  ok(nr.status === 409 && (await nr.json()).need === "ai", "Ask AI without an AI says the same");
+  ok(typeof noAI.push === "function", "the state can be sent again after a sign-in changes");
   ok(noAI.view().info.nextSerial.endsWith("-0002"), "Settings shows the real next serial number");
   noAI.stop(); nsrv.close();
 

@@ -202,6 +202,12 @@ function hasAntProfile() {
 }
 
 // a readable error for the site from whatever the SDK threw
+// the error means the AI sign-in or key is missing or over (the site then asks to sign in again)
+export function aiNeedsSignIn(e) {
+  if (e?.openai) return e.status === 401 || e.status === 409;
+  if (e instanceof Anthropic.AuthenticationError) return true;
+  return /Could not resolve authentication|apiKey|authToken/i.test(String(e?.message));
+}
 export function aiError(e) {
   if (e?.openai) return e.message;
   if (e?.status && e.message && !(e instanceof Anthropic.APIError)) return e.message;
@@ -211,6 +217,6 @@ export function aiError(e) {
   if (e instanceof Anthropic.BadRequestError) return "Claude couldn't read the request: " + String(e.message).slice(0, 160);
   if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Claude. Check the internet connection.";
   if (e instanceof Anthropic.APIError) return `Claude had a problem (${e.status}). Try again.`;
-  if (/Could not resolve authentication|apiKey|authToken/i.test(String(e?.message))) return "No AI connected yet. Sign in with ChatGPT in Settings.";
+  if (/Could not resolve authentication|apiKey|authToken/i.test(String(e?.message))) return "No AI connected yet. Sign in to ChatGPT or Claude.";
   return String(e?.message || e).slice(0, 200);
 }
