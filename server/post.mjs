@@ -109,10 +109,10 @@ export async function runJob(job) {
     await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
     if (new RegExp(P.signedOut, "i").test(page.url()) || await page.locator("input[type=password]").first().isVisible().catch(() => false)) {
       await ctx.close().catch(() => {});
-      return say({ state: "needs", msg: `Not signed in to ${cap(job.platform)}. Press Sign in on the Closet's settings first.` });
+      return say({ state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more. Sign in, then press Post again.` });
     }
     if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false)) {
-      return finish({ state: "needs", msg: "The site wants a security check. Solve it in the window, close it, then post again." }, true);
+      return finish({ state: "needs", code: "check", msg: "The site wants a security check. Solve it in the window, close it, then post again." }, true);
     }
     const filled = [], missed = [];
     // photos first (most forms unlock the rest after an upload); hidden file inputs still take files
@@ -197,8 +197,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     else console.log("usage: node server/post.mjs <job.json> | --signin <platform> | --calibrate <platform>");
   } catch (e) {
     // always end with a line the Closet understands, never a bare crash
-    const noBrowser = /Executable doesn't exist/i.test(String(e?.message));
-    say({ state: "error", msg: noBrowser ? "No browser for posting yet. In the Closet folder run: npx playwright install chromium" : "The helper stopped: " + String(e?.message || e).split("\n")[0].slice(0, 200) });
+    // no Chrome and no Playwright Chromium: the Closet downloads one by itself (server/browser.js) and tries again
+    const noBrowser = /Executable doesn't exist|download new browsers|playwright install/i.test(String(e?.message));
+    say(noBrowser ? { state: "error", code: "no-browser", msg: "The posting browser isn't set up yet. The Closet is setting it up." }
+      : { state: "error", msg: "The helper stopped: " + String(e?.message || e).split("\n")[0].slice(0, 200) });
     process.exitCode = 1;
   }
 }

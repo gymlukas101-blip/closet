@@ -24,7 +24,7 @@ export function createClosetMail({ readCfg, getMark, setMark, onSale, onStatus =
   async function check() {
     const c = cfg();
     if (!c) { onStatus({ state: "off", msg: "" }); return { ok: false, off: true }; }
-    if (!c.host) { onStatus({ state: "error", msg: "Unknown mail provider: add its IMAP host." }); return { ok: false }; }
+    if (!c.host) { onStatus({ state: "error", msg: "The Closet doesn't know your mail server. Connect again and fill in Mail server." }); return { ok: false }; }
     if (busy) return { ok: true, busy: true };
     busy = true;
     const client = imapFactory({ host: c.host, port: 993, secure: true, auth: { user: c.user, pass: c.pass }, logger: false, socketTimeout: 60_000 });
@@ -73,7 +73,7 @@ export function createClosetMail({ readCfg, getMark, setMark, onSale, onStatus =
     } catch (e) {
       try { client.close(); } catch {}
       const auth = /auth|login|credentials|AUTHENTICATIONFAILED/i.test(String(e.message) + String(e.responseText || ""));
-      onStatus({ state: "error", msg: auth ? "The mail sign-in was refused. Check the address and app password in the 🔑 box." : "Couldn't read mail: " + String(e.message).slice(0, 120), at: new Date().toISOString() });
+      onStatus({ state: "error", msg: auth ? "Your mail provider refused the sign-in. Connect again with the address and a new app password." : "Couldn't read your mail just now; the Closet tries again in 5 minutes. (" + String(e.message).slice(0, 100) + ")", at: new Date().toISOString() });
       return { ok: false };
     } finally { busy = false; }
   }

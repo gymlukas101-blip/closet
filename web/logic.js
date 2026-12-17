@@ -27,8 +27,8 @@ export const PLATFORM = {
 //   filled and waits for you to press Post (assist mode)   live: listed   sold: sold there   delist: to take down
 //   (sold elsewhere)   removed: taken down   error: the last try failed (msg says why)   needs: needs you (sign in, a check)
 export const PSTATES = ["off", "queued", "posting", "review", "live", "sold", "delist", "removed", "error", "needs"];
-export const PSTATE_LABEL = { off: "Off", queued: "Queued", posting: "Posting…", review: "Press Post", live: "Live", sold: "Sold",
-  delist: "Taking down…", removed: "Taken down", error: "Failed", needs: "Needs you" };
+export const PSTATE_LABEL = { off: "Not posted", queued: "Waiting its turn", posting: "Posting…", review: "Waiting for you to post", live: "Live", sold: "Sold",
+  delist: "Still up: take it down", removed: "Taken down", error: "Didn't work: see why", needs: "Needs your attention" };
 export const STATUSES = ["draft", "ready", "listed", "sold", "archived"];
 export const STATUS_LABEL = { draft: "Draft", ready: "Ready", listed: "Listed", sold: "Sold", archived: "Archived" };
 
@@ -38,6 +38,9 @@ export const CATEGORY_LABEL = { tops: "Tops", bottoms: "Bottoms", outerwear: "Ou
 export const CONDITIONS = ["new_with_tags", "new_without_tags", "like_new", "good", "fair"];
 export const CONDITION_LABEL = { new_with_tags: "New with tags", new_without_tags: "New, no tags", like_new: "Like new", good: "Good", fair: "Fair" };
 export const GENDERS = ["menswear", "womenswear", "unisex", "kids"];
+export const GENDER_LABEL = { menswear: "Men", womenswear: "Women", unisex: "Unisex", kids: "Kids" };
+// how sure the AI is of its price, in plain words
+export const CONFIDENCE_LABEL = { high: "Very sure", medium: "Fairly sure", low: "Not sure" };
 
 // each platform's own words for a condition (what its form offers)
 export const CONDITION_MAP = {
@@ -91,23 +94,40 @@ export function blankItem({ id, serial, at = new Date().toISOString() }) {
 }
 
 const str = (v, max) => String(v ?? "").replace(/\s+$/g, "").slice(0, max);
-const num = (v) => { if (v === null || v === "" || v === undefined) return null; const n = Number(v); return Number.isFinite(n) && n >= 0 && n < 1e6 ? money(n) : undefined; };
+// one line: titles, brands and sizes never hold a line break (Enter in the title box saves instead)
+const line = (v, max) => String(v ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").replace(/\s+$/g, "").slice(0, max);
+const MULTILINE = new Set(["description", "measurements"]);
+const text = (k, v) => (MULTILINE.has(k) ? str(v, LIMITS[k]) : line(v, LIMITS[k]));
+// dollars as people type them: "45", "$45.50", "45,50" (a comma before 1-2 digits is a decimal point), "1,200" or
+// "1 200". Returns the number, null for an empty box, or undefined when it isn't a price ("forty", "1.2.3").
+export function parseMoney(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 && v < 1e6 ? money(v) : undefined;
+  let s = String(v).trim().replace(/^\$\s*|\s*(\$|usd|dollars?)$/gi, "").trim();
+  if (!s) return null;
+  if (/^\d{1,3}([ ,]\d{3})+(\.\d{1,2})?$/.test(s)) s = s.replace(/[ ,]/g, ""); // 1,200 or 1 200.50
+  else if (/^\d+,\d{1,2}$/.test(s)) s = s.replace(",", "."); // 45,50
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s)) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 && n < 1e6 ? money(n) : undefined;
+}
+const num = (v) => (v === "" ? null : parseMoney(v));
 
 // A change the user typed (PATCH). Returns { ok, item, error }. Only known fields; each checked; changed fields go into edited[].
 export function applyEdit(item, patch, at = new Date().toISOString()) {
   if (!patch || typeof patch !== "object") return { ok: false, error: "Nothing to change." };
   const it = structuredClone(item), changed = [];
   for (const [k, v] of Object.entries(patch)) {
-    if (TEXT_FIELDS.includes(k)) { const s = str(v, LIMITS[k]); if (s !== it[k]) { it[k] = s; changed.push(k); } }
+    if (TEXT_FIELDS.includes(k)) { const s = text(k, v); if (s !== it[k]) { it[k] = s; changed.push(k); } }
     else if (k === "category") { if (!CATEGORIES.includes(v)) return { ok: false, error: "Unknown category." }; if (v !== it.category) { it.category = v; changed.push(k); } }
     else if (k === "condition") { if (!CONDITIONS.includes(v)) return { ok: false, error: "Unknown condition." }; if (v !== it.condition) { it.condition = v; changed.push(k); } }
-    else if (k === "gender") { if (!GENDERS.includes(v)) return { ok: false, error: "Unknown department." }; if (v !== it.gender) { it.gender = v; changed.push(k); } }
+    else if (k === "gender") { if (!GENDERS.includes(v)) return { ok: false, error: "Pick who it's for: men, women, unisex or kids." }; if (v !== it.gender) { it.gender = v; changed.push(k); } }
     else if (k === "tags") {
       if (!Array.isArray(v)) return { ok: false, error: "Tags must be a list." };
       const t = [...new Set(v.map((x) => str(x, LIMITS.tag).replace(/^#/, "").trim().toLowerCase()).filter(Boolean))].slice(0, LIMITS.tags);
       if (JSON.stringify(t) !== JSON.stringify(it.tags)) { it.tags = t; changed.push(k); }
     } else if (k === "price" || k === "cost" || k === "floor") {
-      const n = num(v); if (n === undefined) return { ok: false, error: `${k[0].toUpperCase() + k.slice(1)} must be a number of dollars.` };
+      const n = num(v); if (n === undefined) return { ok: false, error: `${{ price: "The price", cost: "What you paid", floor: "The lowest price" }[k]} must be a number, like 45 or 45.50.` };
       if (n !== it[k]) { it[k] = n; changed.push(k); }
     } else if (k === "status") {
       if (!["draft", "ready", "archived"].includes(v) || it.status === "sold") return { ok: false, error: "That status is set by posting or selling." };
@@ -121,7 +141,9 @@ export function applyEdit(item, patch, at = new Date().toISOString()) {
     } else return { ok: false, error: `Unknown field: ${k}` };
   }
   for (const k of changed) if (AI_FIELDS.includes(k) && !it.edited.includes(k)) it.edited.push(k);
+  // ready ⇄ draft follows what the listing has: clearing the price or the size makes it a draft again
   if (it.status === "draft" && readyCheck(it).ok) it.status = "ready";
+  else if (it.status === "ready" && !readyCheck(it).ok) it.status = "draft";
   it.updated = at;
   return { ok: true, item: it, changed };
 }
@@ -129,7 +151,7 @@ export function applyEdit(item, patch, at = new Date().toISOString()) {
 // The AI's fill (server/closet.js asks ChatGPT, OpenAI or Claude; the shape is FILL_SCHEMA). Fields the user changed by hand stay as they are.
 export function applyFill(item, fill, at = new Date().toISOString(), by = "AI") {
   const it = structuredClone(item), keep = new Set(it.edited);
-  for (const k of TEXT_FIELDS) if (!keep.has(k) && typeof fill[k] === "string") it[k] = str(fill[k], LIMITS[k]).trim();
+  for (const k of TEXT_FIELDS) if (!keep.has(k) && typeof fill[k] === "string") it[k] = text(k, fill[k]).trim();
   if (!keep.has("category") && CATEGORIES.includes(fill.category)) it.category = fill.category;
   if (!keep.has("condition") && CONDITIONS.includes(fill.condition)) it.condition = fill.condition;
   if (!keep.has("gender") && GENDERS.includes(fill.gender)) it.gender = fill.gender;
@@ -175,7 +197,8 @@ export function readyCheck(it) {
 
 // ------------------------------------------------------------------ what each platform gets
 // Depop has no title: its description's first line is what buyers see, and up to 5 hashtags go at the end.
-export function listingFor(platform, it) {
+// opts.ref (default true): end the description with "Ref <serial>" (buyers see it; it lets sale e-mails find the item)
+export function listingFor(platform, it, opts = {}) {
   const P = PLATFORM[platform];
   if (!P) throw new Error("unknown platform " + platform);
   const facts = [
@@ -183,7 +206,7 @@ export function listingFor(platform, it) {
     it.origin && `Made in ${it.origin}`, it.era && `Era: ${it.era}`, `Condition: ${CONDITION_LABEL[it.condition] || "Good"}`,
     it.measurements && `Measurements: ${it.measurements}`,
   ].filter(Boolean);
-  const body = [it.description.trim(), "", ...facts, "", `Ref ${it.serial}`].join("\n").trim();
+  const body = [it.description.trim(), "", ...facts, ...(opts.ref === false ? [] : ["", `Ref ${it.serial}`])].join("\n").trim();
   let title = P.title ? cutWords(it.title || `${it.brand} ${it.subcategory}`.trim(), P.title) : "";
   let description;
   if (platform === "depop") {
@@ -207,12 +230,14 @@ export function orderedPhotos(it) {
 
 // ------------------------------------------------------------------ selling and sync
 // One platform sold it: the item is sold, that platform says sold, every other live or pending listing is to come down.
-export function markSold(item, where, price, at = new Date().toISOString()) {
+export function markSold(item, where, price, at = new Date().toISOString(), note = "") {
   const it = structuredClone(item);
   if (it.status === "sold") return { item: it, changed: false };
   const p = num(price) ?? it.price ?? null;
+  // what it was before, so "Undo: not sold" can put it back
+  const before = { status: it.status, platforms: Object.fromEntries(PLATFORMS.map((pl) => [pl, { state: it.platforms[pl].state, msg: it.platforms[pl].msg || "" }])) };
   it.status = "sold";
-  it.sold = { where, price: p, at, net: where in FEES && p ? netOf(where, p) : p };
+  it.sold = { where, price: p, at, net: where in FEES && p ? netOf(where, p) : p, before };
   for (const pl of PLATFORMS) {
     const s = it.platforms[pl];
     if (pl === where) { s.state = "sold"; s.at = at; s.msg = ""; continue; }
@@ -221,7 +246,28 @@ export function markSold(item, where, price, at = new Date().toISOString()) {
       s.at = at; s.msg = s.state === "delist" ? `Sold on ${PLATFORM[where]?.name || where}` : "";
     }
   }
-  it.log.push({ at, what: `Sold on ${PLATFORM[where]?.name || where}${p ? ` for $${p}` : ""}` });
+  it.log.push({ at, what: `Sold on ${PLATFORM[where]?.name || where}${p ? ` for $${p % 1 ? p.toFixed(2) : p}` : ""}${note ? ` (${note})` : ""}` });
+  it.updated = at;
+  return { item: it, changed: true };
+}
+// "Undo: not sold": the item and its listings go back to how they were. A listing you changed since (taken down, a
+// link pasted) keeps your change.
+export function unmarkSold(item, at = new Date().toISOString()) {
+  const it = structuredClone(item);
+  if (it.status !== "sold" || !it.sold) return { item: it, changed: false };
+  const before = it.sold.before || null, where = it.sold.where;
+  for (const pl of PLATFORMS) {
+    const s = it.platforms[pl], b = before?.platforms?.[pl];
+    const setBySale = pl === where ? s.state === "sold" : ["delist", "off"].includes(s.state);
+    if (!setBySale) continue;
+    if (b) { s.state = b.state; s.msg = b.msg || ""; }
+    else { s.state = s.url ? "live" : "off"; s.msg = ""; } // sold before undo existed: a listing with a link is live again
+    s.at = at;
+  }
+  it.sold = null;
+  // then from its listings: listed, ready or draft
+  it.status = PLATFORMS.some((p) => it.platforms[p].state === "live") ? "listed" : before?.status === "archived" ? "archived" : readyCheck(it).ok ? "ready" : "draft";
+  it.log.push({ at, what: "Not sold after all (undone)" });
   it.updated = at;
   return { item: it, changed: true };
 }
@@ -233,6 +279,14 @@ export const LISTING_HOSTS = {
   grailed: ["grailed.com", "www.grailed.com"],
   vinted: ["vinted.com", "www.vinted.com", "vinted.co.uk", "www.vinted.co.uk", "vinted.fr", "www.vinted.fr", "vinted.de", "www.vinted.de"],
 };
+// what people paste: "vinted.com/items/123" or "www.depop.com/products/x" (no https://) get it added
+export function normalizeListingUrl(url) {
+  let s = String(url ?? "").trim();
+  if (!s) return "";
+  if (/^http:\/\//i.test(s)) s = "https://" + s.slice(7);
+  else if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = "https://" + s.replace(/^\/+/, "");
+  return s;
+}
 export function listingUrlOk(platform, url) {
   let u; try { u = new URL(String(url)); } catch { return false; }
   return u.protocol === "https:" && !u.username && !u.password && !u.port && (LISTING_HOSTS[platform] || []).includes(u.hostname.toLowerCase());
@@ -264,11 +318,16 @@ export function totals(items, now = Date.now()) {
 }
 
 // search box and filters on the site
+// search text, folded: no accents ("Garçons" = "Garcons"), no apostrophes ("Levi's" = "levis"), other marks are spaces
+export const fold = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ø/g, "o").replace(/æ/g, "ae").replace(/ß/g, "ss")
+  .replace(/['’‘`´]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 export function matches(it, q, filter = "all") {
   if (filter !== "all" && it.status !== filter && !(filter === "needs" && PLATFORMS.some((p) => ["review", "needs", "error", "delist"].includes(it.platforms[p].state)))) return false;
   if (!q) return true;
-  const hay = [it.serial, it.title, it.brand, it.size, it.color, it.category, it.subcategory, it.material, it.origin, ...(it.tags || [])].join(" ").toLowerCase();
-  return String(q).toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+  const hay = " " + fold([it.serial, it.title, it.brand, it.size, it.color, it.category, CATEGORY_LABEL[it.category], it.subcategory, it.material, it.origin, it.era,
+    it.description, ...(it.tags || [])].join(" ")) + " ";
+  // every word must be found; a word joined in the item ("levis") also matches the same letters with a space ("levi s")
+  return fold(q).split(" ").filter(Boolean).every((w) => hay.includes(w) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
 }
 
 // ------------------------------------------------------------------ sale e-mails

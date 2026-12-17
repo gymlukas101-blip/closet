@@ -76,7 +76,7 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
   }
   const cleanKey = (v, what) => {
     const k = String(v || "").trim();
-    if (!KEY_RE.test(k)) throw say(400, `That doesn't look like a ${what}: it's one long word with no spaces. Copy it again.`);
+    if (!KEY_RE.test(k)) throw say(400, `That doesn't look like ${/^[aeiouAEIOU]/.test(what) ? "an" : "a"} ${what}: it's one long word with no spaces. Copy it again.`);
     return k;
   };
 
@@ -137,7 +137,8 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
     const host = String(v.host || hostFor(user) || "").trim().toLowerCase();
     if (!/^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$/i.test(user)) throw say(400, "Type the whole e-mail address.");
     if (pass.length < 8 || pass.length > 200) throw say(400, "Paste the app password (Gmail: 16 letters).");
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) throw say(400, "Add your mail provider's IMAP server (for example imap.gmail.com).");
+    // an address the Closet doesn't know the mail server of: the site then shows a "Mail server" box (needHost)
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) throw Object.assign(say(400, `The Closet doesn't know the mail server for ${user.split("@")[1] || "that address"}. Type it in the Mail server box (your e-mail provider's help page calls it the IMAP server, for example imap.${user.split("@")[1] || "example.com"}).`), { extra: { needHost: true } });
     const ok = await imapCheck({ user, pass, host }).catch(() => null);
     if (ok === null) throw say(502, `Couldn't reach ${host} to check, so nothing was saved. Try again in a minute.`);
     if (!ok) throw say(400, "The mail server didn't accept that address and app password. Gmail needs an app password, not your normal one.");
@@ -172,7 +173,7 @@ export function createSettings({ cfgPath, fetchImpl = (...a) => globalThis.fetch
       const r = await save(id, b && typeof b === "object" ? b : {}, req);
       return send(200, { ...status(), ...r });
     } catch (e) {
-      if (e.status) return send(e.status, { ok: false, error: e.message });
+      if (e.status) return send(e.status, { ok: false, error: e.message, ...(e.extra || {}) });
       if (e instanceof SyntaxError) return send(500, { ok: false, error: "config.json couldn't be read, so nothing was changed. Fix or delete that file first." });
       console.error("[settings] save failed:", String(e.code || e.name || "error")); // never e.message: it could hold the value
       return send(500, { ok: false, error: "Saving failed, so nothing was changed." });

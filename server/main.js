@@ -49,6 +49,12 @@ function lanAddresses() {
   out.sort((a, b) => (REAL.test(b.name) ? 1 : 0) - (REAL.test(a.name) ? 1 : 0));
   return out.map((x) => x.address);
 }
+// the page a phone sees before it has the phone link (or with an old one): plain, in the Closet's look, light or dark
+const page = (title, text) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Closet</title>
+<style>body{margin:0;font:17px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:56px 24px;color:#1d1d1f;background:#f5f5f7;-webkit-font-smoothing:antialiased}
+.card{max-width:440px;margin:0 auto;background:#fff;border-radius:22px;padding:28px 24px;box-shadow:0 6px 24px rgba(0,0,0,.06)}h1{font-size:28px;letter-spacing:-.02em;margin:8px 0 10px}p{margin:0;color:rgba(60,60,67,.75)}.i{font-size:44px}
+@media (prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}.card{background:#1c1c1e;box-shadow:none}p{color:rgba(235,235,245,.65)}}</style>
+<div class="card"><div class="i">👕</div><h1>${title}</h1><p>${text}</p></div>`;
 const cookieOf = (req, name) => (String(req.headers.cookie || "").split(/;\s*/).find((c) => c.startsWith(name + "=")) || "").slice(name.length + 1);
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
@@ -71,13 +77,13 @@ const server = http.createServer(async (req, res) => {
       if (!PHONE) { res.writeHead(403); return res.end("The Closet answers only on its own computer."); }
       // the phone link: /pair?key=<secret> sets a cookie, then the site
       if (url.pathname === "/pair") {
-        if (!same(url.searchParams.get("key") || "", settings.phoneKey())) { res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }); return res.end("That phone link is old. Open the Closet on your computer: Settings › Phone shows the current one."); }
+        if (!same(url.searchParams.get("key") || "", settings.phoneKey())) { res.writeHead(403, { "content-type": "text/html; charset=utf-8" }); return res.end(page("This phone link is old", "Open the Closet on your computer, go to Settings › Phone, and scan the new code with this phone.")); }
         res.writeHead(302, { location: "/", "set-cookie": `closet_key=${settings.phoneKey()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax` });
         return res.end();
       }
       if (!same(cookieOf(req, "closet_key"), settings.phoneKey())) {
         res.writeHead(401, { "content-type": "text/html; charset=utf-8" });
-        return res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closet</title><body style="font:17px -apple-system,system-ui,sans-serif;padding:40px 24px;color:#1d1d1f;background:#f5f5f7"><h1 style="font-size:28px">👕 Closet</h1><p>Open the Closet on your computer, go to Settings › Phone, and scan the code with this phone.</p>`);
+        return res.end(page("Closet", "Open the Closet on your computer, go to Settings › Phone, and scan the code with this phone."));
       }
     }
     const parts = url.pathname.split("/").filter(Boolean);

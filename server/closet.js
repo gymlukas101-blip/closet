@@ -20,10 +20,13 @@
 //   POST   /api/closet/items/<id>/fill          the AI (ChatGPT, OpenAI or Claude) fills in the listing and researches the price (takes ~30-90 s)
 //   POST   /api/closet/items/<id>/publish {platforms?}   post (see "Posting" below)
 //   POST   /api/closet/items/<id>/sold {where, price?}   you sold it (also found by itself from sale e-mails)
+//   POST   /api/closet/items/<id>/unsold        undo a sale (marked by mistake): it and its listings go back as they were
 //   POST   /api/closet/items/<id>/platform/<p> {state: live|removed|off, url?}   what you did yourself on a marketplace
 //   POST   /api/closet/items/<id>/open/<p>      open your listing in the helper's signed-in window (to take it down)
-//   POST   /api/closet/settings {prefix?, modes?, autoFill?}
-//   POST   /api/closet/signin/<p>               a sign-in window for that marketplace (on this computer)
+//   POST   /api/closet/settings {prefix?, modes?, autoFill?, showRef?}
+//   POST   /api/closet/signin/<p>               a sign-in window for that marketplace (on this computer); how it went
+//                                               comes back in info.platforms[p].signin
+//   POST   /api/closet/browser/setup            download the posting browser again (server/browser.js)
 //   POST   /api/closet/mail/check               read sale e-mails now
 //   POST   /api/closet/unmatched/<mailId> {itemId | dismiss}   a sale e-mail it couldn't match by itself
 // Every POST/PATCH needs a JSON (or image) content type and DELETE is never a "simple" request, so another web page
@@ -44,8 +47,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, statusFromPlatforms, listingUrlOk,
-  totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL } from "../web/logic.js";
+import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, unmarkSold, statusFromPlatforms, listingUrlOk,
+  normalizeListingUrl, totals, serialOf, matchSale, netOf, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
+import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
 import { createClosetAI, aiError, MODEL } from "./ai.js";
 const AI_NAME = { chatgpt: "ChatGPT", openai: "OpenAI", claude: "Claude" };
@@ -73,17 +77,24 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   const queue = []; let running = null; // posting jobs: { itemId, platform, mode }; running: the one being filled in now
   const busy = new Set(); // marketplaces whose browser profile is open (a window still up, or a sign-in): one window per profile
   const filling = new Set();
+  const signins = {}; // marketplace → { state: working|signed-in|needs|error, msg, at }: the last sign-in window
+  const browser = createBrowserSetup({ root: ROOT, spawnImpl, log, onChange: () => changed() });
 
   function load() {
     let s = null;
     try { s = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
     if (!s || typeof s !== "object" || !Array.isArray(s.items)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
-    s.settings = { prefix: "CL", modes: { ...DEFAULT_MODES }, autoFill: true, ...s.settings };
+    s.settings = { prefix: "CL", modes: { ...DEFAULT_MODES }, autoFill: true, showRef: true, ...s.settings };
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
     s.unmatched ||= []; s.seenMail ||= [];
     // a helper that was running when the server stopped is gone: its "posting" is a failed try now
     for (const it of s.items) for (const p of PLATFORMS) if (["posting", "queued"].includes(it.platforms[p]?.state)) { it.platforms[p].state = "error"; it.platforms[p].msg = "Stopped when the Closet restarted. Post again."; }
+    // the same for a fill or a background removal that was under way: never "working" forever
+    for (const it of s.items) {
+      if (it.ai?.state === "working") it.ai = { ...it.ai, state: "error", msg: "Stopped when the Closet restarted. Press Fill in again." };
+      for (const ph of it.photos || []) if (ph.cut === "working") { ph.cut = false; ph.cutMsg = "Stopped when the Closet restarted. Press Remove background again."; }
+    }
     return s;
   }
   function save() {
@@ -104,7 +115,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
       info: {
         ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud,
-        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) }])),
+        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p), signin: signins[p] || null }])),
+        browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
       },
     };
@@ -164,6 +176,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (!it0) throw Object.assign(new Error("No such item."), { status: 404 });
     if (!it0.photos.length) throw Object.assign(new Error("Add a photo first."), { status: 409 });
     if (filling.has(iid)) return;
+    if (!brain.ready()) throw Object.assign(new Error("Connect ChatGPT in Settings first: then it fills this in."), { status: 409 });
     filling.add(iid);
     it0.ai = { ...it0.ai, state: "working", msg: "", at: now().toISOString() }; put(it0);
     try {
@@ -191,17 +204,18 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const s = it.platforms[p];
       if (["live", "posting", "queued", "sold"].includes(s.state)) continue;
       const mode = st.settings.modes[p];
-      if (mode === "kit") { Object.assign(s, { state: "review", msg: "Copy kit ready: copy, open " + PLATFORM[p].name + ", paste, then paste the listing link here.", at: now().toISOString() }); out.push(p); continue; }
-      if (!canShowWindows()) { Object.assign(s, { state: "needs", msg: "Posting opens a browser on your computer: run the Closet there and post again, or use the copy kit.", at: now().toISOString() }); out.push(p); continue; }
-      if (!signedIn(p)) { Object.assign(s, { state: "needs", msg: `Sign in to ${PLATFORM[p].name} first (Closet settings › Sign in).`, at: now().toISOString() }); out.push(p); continue; }
-      Object.assign(s, { state: "queued", msg: "", at: now().toISOString() });
+      if (mode === "kit") { Object.assign(s, { state: "review", need: "", msg: `Ready for you: save the photos, copy the words, post on ${PLATFORM[p].name}, then paste the listing's link here.`, at: now().toISOString() }); out.push(p); continue; }
+      if (!canShowWindows()) { Object.assign(s, { state: "needs", need: "computer", msg: "Posting opens a browser on the computer the Closet runs on. Post from there, or post it yourself (copy & paste).", at: now().toISOString() }); out.push(p); continue; }
+      if (!signedIn(p)) { Object.assign(s, { state: "needs", need: "signin", msg: `Sign in to ${PLATFORM[p].name} first. Then press Post again.`, at: now().toISOString() }); out.push(p); continue; }
+      Object.assign(s, { state: "queued", need: "", msg: "", at: now().toISOString() });
       queue.push({ itemId: it.id, platform: p, mode });
       out.push(p);
     }
-    logTo(it, "Posting to " + out.map((p) => PLATFORM[p].name).join(", "));
+    if (out.length) logTo(it, "Posting to " + out.map((p) => PLATFORM[p].name).join(", "));
     put(it);
     next();
-    return out;
+    // how each one went, for the site to show (posting, waiting for you, or what's needed)
+    return { platforms: out, results: out.map((p) => ({ platform: p, state: it.platforms[p].state, need: it.platforms[p].need || "", msg: it.platforms[p].msg || "" })) };
   }
   const FINAL = ["live", "needs", "error", "closed"];
   function next() {
@@ -212,7 +226,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const it = find(job.itemId);
     if (!it || (job.mode !== "open" && (it.status === "sold" || it.platforms[job.platform].state !== "queued"))) return next();
     running = job; busy.add(job.platform);
-    const listing = listingFor(job.platform, it);
+    const listing = listingFor(job.platform, it, { ref: st.settings.showRef !== false });
     const photos = orderedPhotos(it).slice(0, PLATFORM[job.platform].photos).map(postPhoto);
     fs.mkdirSync(JOBS, { recursive: true });
     const jf = path.join(JOBS, `${it.id}-${job.platform}.json`);
@@ -250,7 +264,21 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   function onStep(job, m) {
     const it = find(job.itemId); if (!it) return;
     const s = it.platforms[job.platform];
-    if (job.mode === "open") return; // only showed you a page
+    if (job.mode === "open") {
+      // only showed you a page; if it couldn't, say so (the site then opens the link in your own browser)
+      if (m.state === "error" || m.state === "needs") { Object.assign(s, { openFailed: true, msg: "The window couldn't open here. Press Take down again to open the listing in this browser." + (m.code === "no-browser" ? " (The posting browser is being set up.)" : "") }); put(it); if (m.code === "no-browser") browser.install(); }
+      return;
+    }
+    if (m.code === "no-browser" && !job.retried) { // no Chrome and no Playwright Chromium yet: download it, then try this post again (once)
+      Object.assign(s, { state: "posting", msg: "Setting up the posting browser (one time, a few minutes)…", at: now().toISOString() }); put(it);
+      browser.install().then((ok) => {
+        const cur = find(job.itemId); if (!cur || cur.status === "sold") return;
+        const cs = cur.platforms[job.platform]; if (cs.state !== "posting") return;
+        if (ok) { Object.assign(cs, { state: "queued", msg: "", at: now().toISOString() }); put(cur); queue.push({ itemId: job.itemId, platform: job.platform, mode: job.mode, retried: true }); next(); }
+        else { Object.assign(cs, { state: "error", msg: browser.info().msg, at: now().toISOString() }); put(cur); }
+      });
+      return;
+    }
     // sold meanwhile: only a listing that went up matters now (it has to come down); the rest would hide "Take down"
     if (it.status === "sold" && m.state !== "live") return;
     if (m.state === "live") {
@@ -259,9 +287,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       logTo(it, "Live on " + PLATFORM[job.platform].name);
       it.status = statusFromPlatforms(it);
     } else if (m.state === "review" || m.state === "posting") Object.assign(s, { state: m.state, msg: m.msg || "" });
-    else if (m.state === "needs") Object.assign(s, { state: "needs", msg: m.msg || "Needs you." });
+    else if (m.state === "needs") Object.assign(s, { state: "needs", need: m.code || (/sign(ed)? in/i.test(m.msg || "") ? "signin" : "check"), msg: m.msg || "Needs you." });
     else if (m.state === "closed") Object.assign(s, { state: "off", msg: "" });
-    else if (m.state === "error") Object.assign(s, { state: "error", msg: m.msg || "Failed." });
+    else if (m.state === "error") Object.assign(s, { state: "error", msg: m.code === "no-browser" ? "The posting browser couldn't start. Press Set up the posting browser in Settings, or post it yourself (copy & paste)." : m.msg || "It didn't work, for no reason the Closet could see. Press Try again." });
     s.at = now().toISOString();
     put(it);
   }
@@ -269,9 +297,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   // ---------------------------------------------------------------- selling
   function sold(it, where, price, how) {
-    const r = markSold(it, where, price, now().toISOString());
+    const r = markSold(it, where, price, now().toISOString(), how); // one line in the history: "Sold on Grailed for $66 (from the sale e-mail)"
     if (!r.changed) return it;
-    if (how) logTo(r.item, how);
     // a queued post for it is dropped
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id) queue.splice(i, 1);
     return put(r.item);
@@ -286,7 +313,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         candidates: m.item ? [m.item.id] : m.candidates || [] });
       st.unmatched = st.unmatched.slice(0, 30); changed(); return;
     }
-    if (m.item) sold(m.item, sale.where, sale.price, `Found the ${PLATFORM[sale.where].name} sale e-mail (matched by ${m.how})`);
+    if (m.item) sold(m.item, sale.where, sale.price, `found in the sale e-mail by its ${{ serial: "serial number", link: "listing link", title: "title" }[m.how] || m.how}`);
     else {
       st.unmatched.unshift({ id: sale.mailId, where: sale.where, subject: sale.subject, price: sale.price, at: sale.at, candidates: m.candidates || [] });
       st.unmatched = st.unmatched.slice(0, 30);
@@ -299,15 +326,22 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   });
 
   // ---------------------------------------------------------------- CSV
-  function csv() {
-    const cols = ["serial", "status", "title", "brand", "category", "subcategory", "size", "color", "material", "origin", "condition", "era", "price", "estimate_low", "estimate_high", "cost",
-      "depop", "grailed", "vinted", "sold_on", "sold_price", "sold_net", "sold_at", "added", "description", "tags", "photo_1"];
+  // plain words for a person or a spreadsheet: states as the site says them, dates in this computer's time, and photo
+  // links that open from this computer (base: the address the export was asked from, e.g. http://localhost:5190)
+  function csv(base = "") {
+    const cols = ["Serial", "Status", "Title", "Brand", "Category", "Type", "For", "Size", "Colour", "Material", "Made in", "Condition", "Decade", "Price ($)",
+      "Price range low ($)", "Price range high ($)", "You paid ($)", "Depop", "Depop link", "Grailed", "Grailed link", "Vinted", "Vinted link",
+      "Sold on", "Sold for ($)", "You got after fees ($)", "Sold date", "Added", "Description", "Tags", "Photo"];
+    const day = (iso) => { if (!iso) return ""; const d = new Date(iso); if (isNaN(d)) return ""; const z = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
     // quoted when needed; a text cell that starts like a formula gets a ' so a spreadsheet never runs it (titles come from the web)
     const q = (v) => { let s = v == null ? "" : String(v); if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const rows = st.items.map((it) => [it.serial, it.status, it.title, it.brand, CATEGORY_LABEL[it.category], it.subcategory, it.size, it.color, it.material, it.origin,
-      CONDITION_LABEL[it.condition], it.era, it.price, it.estimate?.low, it.estimate?.high, it.cost,
-      it.platforms.depop.url || it.platforms.depop.state, it.platforms.grailed.url || it.platforms.grailed.state, it.platforms.vinted.url || it.platforms.vinted.state,
-      it.sold?.where, it.sold?.price, it.sold?.net, it.sold?.at, it.at, it.description, it.tags.join(" "), orderedPhotos(it)[0] ? `/api/closet/photo/${orderedPhotos(it)[0].id}.jpg` : ""].map(q).join(","));
+    const rows = st.items.map((it) => { const ph = orderedPhotos(it)[0];
+      return [it.serial, STATUS_LABEL[it.status] || it.status, it.title, it.brand, CATEGORY_LABEL[it.category], it.subcategory, GENDER_LABEL[it.gender], it.size, it.color, it.material, it.origin,
+        CONDITION_LABEL[it.condition], it.era, it.price, it.estimate?.low, it.estimate?.high, it.cost,
+        ...PLATFORMS.flatMap((p) => [PSTATE_LABEL[it.platforms[p].state] || it.platforms[p].state, it.platforms[p].url || ""]),
+        it.sold ? PLATFORM[it.sold.where]?.name || "Elsewhere" : "", it.sold?.price, it.sold?.net, day(it.sold?.at), day(it.at), it.description, it.tags.join(" "),
+        ph ? `${base}/api/closet/photo/${ph.id}${ph.cut === true && ph.studio !== false ? "-studio" : ""}.jpg` : ""].map(q).join(","); });
     return [cols.join(","), ...rows].join("\r\n") + "\r\n";
   }
 
@@ -342,7 +376,11 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           res.writeHead(200, { "content-type": b.endsWith(".png") ? "image/png" : "image/jpeg", "cache-control": "private, max-age=31536000, immutable" });
           return fs.createReadStream(f).pipe(res);
         }
-        if (a === "export.csv") { res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=closet.csv" }); return res.end("﻿" + csv()); }
+        if (a === "export.csv") {
+          // the Host was checked in server/main.js (this computer's names, or the Wi-Fi address with the phone key)
+          const host = /^[a-z0-9.:[\]-]{1,100}$/i.test(String(req.headers.host || "")) ? `http://${req.headers.host}` : "";
+          res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": "attachment; filename=closet.csv" }); return res.end("﻿" + csv(host));
+        }
         return send(404, { ok: false, error: "not found" });
       }
       // writes: a JSON or image body only (forces a CORS preflight on other sites' pages), and a matching Origin
@@ -370,21 +408,40 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           st.settings.modes[p] = m;
         }
         if (body.autoFill !== undefined) st.settings.autoFill = !!body.autoFill;
+        if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
         changed(); return send(200, { ok: true, settings: st.settings });
       }
       if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
         if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
         busy.add(b);
+        signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there, then close it.`, at: now().toISOString() };
         const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-        child.stdout.on("data", () => {}); child.on("error", () => {}); child.on("close", () => { busy.delete(b); changed(); next(); });
+        // the helper's last line says how it went: signed in, not finished, or an error (no browser yet: set it up)
+        let buf = "", last = null;
+        child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(l); if (m && m.state) last = m; } catch {} } });
+        child.on("error", (e) => { last = { state: "error", msg: e.message }; });
+        child.on("close", () => {
+          busy.delete(b);
+          const at = now().toISOString(), name = PLATFORM[b].name;
+          if (last?.code === "no-browser") { signins[b] = { state: "error", msg: "The posting browser is being set up first. Press Sign in again when it's ready.", at }; browser.install(); }
+          else if (last?.state === "signed-in") signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at };
+          else if (last?.state === "needs") signins[b] = { state: "needs", msg: `The ${name} sign-in didn't finish. Press Sign in and sign in before closing the window.`, at };
+          else signins[b] = { state: "error", msg: `The ${name} window couldn't open${last?.msg ? ": " + String(last.msg).replace(/^The helper stopped: /, "").slice(0, 140) : "."}`, at };
+          changed(); next();
+        });
+        changed();
         return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there, then close it.` });
+      }
+      if (a === "browser" && b === "setup" && req.method === "POST") {
+        if (!canShowWindows()) return send(409, { ok: false, error: "Do this on the computer the Closet runs on." });
+        browser.install(); return send(200, { ok: true, msg: "Setting up the posting browser. It takes a few minutes; you can keep working." });
       }
       if (a === "mail" && b === "check" && req.method === "POST") { const r = await mail.check(); return send(200, { ok: true, ...r, mail: mailStatus }); }
       if (a === "unmatched" && b && req.method === "POST") {
         const u = st.unmatched.find((x) => x.id === decodeURIComponent(b));
         if (!u) return send(404, { ok: false, error: "Already handled." });
-        if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, "Matched a sale e-mail by hand"); }
+        if (body.itemId) { const it = find(body.itemId); if (!it) return send(404, { ok: false, error: "No such item." }); sold(it, u.where, u.price, "sale e-mail, matched by you"); }
         st.unmatched = st.unmatched.filter((x) => x !== u); changed();
         return send(200, { ok: true });
       }
@@ -414,22 +471,28 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       }
       if (c === "fill" && req.method === "POST") {
         if (!it.photos.length) return send(409, { ok: false, error: "Add a photo first." });
+        if (!brain.ready()) return send(409, { ok: false, error: "Connect ChatGPT in Settings first: then it fills this in." });
         fill(it.id).catch(() => {});
         return send(202, { ok: true });
       }
-      if (c === "publish" && req.method === "POST") { return send(200, { ok: true, platforms: publish(it, body.platforms) }); }
+      if (c === "publish" && req.method === "POST") { return send(200, { ok: true, ...publish(it, body.platforms) }); }
       if (c === "sold" && req.method === "POST") {
         if (!PLATFORMS.includes(body.where) && body.where !== "elsewhere") return send(400, { ok: false, error: "Where did it sell?" });
-        return send(200, { ok: true, item: sold(it, body.where, body.price, "Marked sold by you") });
+        return send(200, { ok: true, item: sold(it, body.where, body.price, "marked by you") });
+      }
+      if (c === "unsold" && req.method === "POST") {
+        const r = unmarkSold(it, now().toISOString());
+        if (!r.changed) return send(409, { ok: false, error: "This item isn't sold." });
+        return send(200, { ok: true, item: put(r.item) });
       }
       if (c === "platform" && PLATFORMS.includes(d) && req.method === "POST") {
         const s = it.platforms[d];
         if (body.state === "live") {
-          const url = String(body.url || "").trim();
-          if (url && !listingUrlOk(d, url)) return send(400, { ok: false, error: "Paste the link to your listing on " + PLATFORM[d].name + "." });
-          Object.assign(s, { state: it.status === "sold" ? "delist" : "live", url: url || s.url, ref: refOf(d, url) || s.ref, msg: "" });
+          const url = normalizeListingUrl(body.url);
+          if (url && !listingUrlOk(d, url)) return send(400, { ok: false, error: `That isn't a ${PLATFORM[d].name} listing link. Open your listing on ${PLATFORM[d].name}, copy the address, and paste it here.` });
+          Object.assign(s, { state: it.status === "sold" ? "delist" : "live", url: url || s.url, ref: refOf(d, url) || s.ref, msg: "", need: "", openFailed: false });
           logTo(it, "Live on " + PLATFORM[d].name + " (added by you)");
-        } else if (body.state === "removed") { Object.assign(s, { state: "removed", msg: "" }); logTo(it, "Taken down on " + PLATFORM[d].name); }
+        } else if (body.state === "removed") { Object.assign(s, { state: "removed", msg: "", openFailed: false }); logTo(it, "Taken down on " + PLATFORM[d].name); }
         else if (body.state === "off") { Object.assign(s, { state: "off", msg: "" }); for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id && queue[i].platform === d) queue.splice(i, 1); }
         else return send(400, { ok: false, error: "state is live, removed or off" });
         s.at = now().toISOString();

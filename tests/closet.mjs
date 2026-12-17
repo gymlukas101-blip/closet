@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import {
   PLATFORMS, FEES, netOf, serialOf, SERIAL_RE, blankItem, applyEdit, applyFill, readyCheck, listingFor, markSold, statusFromPlatforms, totals,
   matches, parseSaleMail, matchSale, roundPrice, FILL_SCHEMA, orderedPhotos,
-  listingUrlOk, senderVerified,
+  listingUrlOk, senderVerified, unmarkSold, parseMoney, normalizeListingUrl, PSTATE_LABEL,
 } from "../web/logic.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -133,8 +133,11 @@ const fakeSpawn = (cmd, args) => {
   const { EventEmitter } = awaitless();
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   setTimeout(() => {
-    if (args[1] === "--signin") { child.emit("close", 0); return; }
+    if (args[1] === "install") { child.stdout.emit("data", "Downloading Chromium |■■■■■     | 50% of 150 MiB\n"); child.emit("close", installCode); return; } // server/browser.js
+    if (args[1] === "--signin") { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); return; }
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
+    jobsSeen.push(job);
+    if (noBrowser.has(job.platform)) { noBrowser.delete(job.platform); child.stdout.emit("data", JSON.stringify({ state: "error", code: "no-browser", msg: "x" }) + "\n"); child.emit("close", 1); return; }
     child.stdout.emit("data", JSON.stringify({ state: "review", msg: "Check it and press Post." }) + "\n");
     child.stdout.emit("data", JSON.stringify({ state: "live", url: job.platform === "depop" ? "https://www.depop.com/products/me-hoodie/" : "https://www.grailed.com/listings/999" }) + "\n");
     if (hold.has(job.platform)) held.push({ child, platform: job.platform }); // its window stays open
@@ -143,6 +146,7 @@ const fakeSpawn = (cmd, args) => {
   return child;
 };
 const hold = new Set(), held = []; // marketplaces whose stand-in window stays open until the test closes it
+const noBrowser = new Set(), jobsSeen = []; let installCode = 0, signinSays = null; // the posting browser isn't there yet; what a sign-in window answers
 function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
 
 const dataDir = path.join(TMP, "data", "closet");
@@ -252,7 +256,7 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   const raw = Buffer.from(await (await fetch(`${BASE}/api/closet/export.csv`)).arrayBuffer());
   const csv = raw.toString("utf8");
   ok(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, "the spreadsheet starts with a BOM, so Excel reads the accents");
-  ok(csv.includes("serial,status,title") && csv.includes("Champion Reverse Weave Hoodie Grey L") && csv.includes("Nike tee") && csv.split("\r\n").length === 4, "the spreadsheet export: a header and one row per item");
+  ok(csv.includes("Serial,Status,Title") && csv.includes("Champion Reverse Weave Hoodie Grey L") && csv.includes("Nike tee") && csv.split("\r\n").length === 4, "the spreadsheet export: a header and one row per item");
 
   // saved to disk and loaded again; a helper that was running when the server stopped is shown as stopped
   closet.flush();
@@ -329,6 +333,133 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   await sleep(50);
   ok((await call("POST", "/api/closet/signin/depop", {})).status === 200, "…and works once it's closed");
 }
+
+// ------------------------------------------------------------------ the usability test's fixes
+{
+  const mk = async (patch) => { const i = (await call("POST", "/api/closet/items", {})).j.item.id; await call("POST", `/api/closet/items/${i}/photos`, JPG, "image/jpeg"); if (patch) await call("PATCH", `/api/closet/items/${i}`, patch); return i; };
+  const get = async (i) => (await state()).items.find((x) => x.id === i);
+  const FULL = { title: "Carhartt Detroit Jacket", description: "Brown duck canvas.\nBlanket lining.", brand: "Carhartt", size: "M", price: 120 };
+
+  // ready → draft when something it needs is cleared
+  const r1 = await mk(FULL);
+  ok((await get(r1)).status === "ready", "a full listing is ready");
+  await call("PATCH", `/api/closet/items/${r1}`, { price: "" });
+  ok((await get(r1)).status === "draft", "clearing the price makes it a draft again");
+  await call("PATCH", `/api/closet/items/${r1}`, { price: 120, size: "" });
+  ok((await get(r1)).status === "draft", "…and so does clearing the size");
+  await call("PATCH", `/api/closet/items/${r1}`, { size: "M" });
+  ok((await get(r1)).status === "ready", "…and back to ready once it's filled in");
+
+  // prices as people type them
+  ok(parseMoney("45,50") === 45.5 && parseMoney("$45.50") === 45.5 && parseMoney("1,200") === 1200 && parseMoney("") === null, "prices: a decimal comma, a dollar sign, thousands");
+  ok(parseMoney("forty") === undefined && parseMoney("1.2.3") === undefined && parseMoney("-5") === undefined, "prices: words and odd numbers are refused");
+  ok((await call("PATCH", `/api/closet/items/${r1}`, { price: "45,50" })).j.item.price === 45.5, "the server reads “45,50” as $45.50, not $4550");
+  const bad = await call("PATCH", `/api/closet/items/${r1}`, { price: "forty" });
+  ok(bad.status === 400 && /number/.test(bad.j.error) && (await get(r1)).price === 45.5, "“forty” is refused and the price stays");
+
+  // the title is one line; a description keeps its lines
+  await call("PATCH", `/api/closet/items/${r1}`, { title: "Carhartt\nDetroit\r\n Jacket", description: "Line one.\nLine two." });
+  let it = await get(r1);
+  ok(it.title === "Carhartt Detroit Jacket" && it.description === "Line one.\nLine two.", "line breaks in a title become spaces; the description keeps them");
+  ok(applyFill(blankItem({ id: "x", serial: "CL-26-0001", at: AT }), { ...FILL, title: "A\nB" }, AT).title === "A B", "…also when the AI writes one");
+
+  // undo a sale: the item and its listings go back
+  await call("POST", `/api/closet/items/${r1}/platform/depop`, { state: "live", url: "https://www.depop.com/products/me-jacket/" });
+  await call("POST", `/api/closet/items/${r1}/publish`, { platforms: ["vinted"] });
+  const beforeSale = await get(r1);
+  ok(beforeSale.status === "listed" && beforeSale.platforms.vinted.state === "review", "listed on Depop, Vinted waiting for you");
+  await call("POST", `/api/closet/items/${r1}/sold`, { where: "grailed", price: 110 });
+  it = await get(r1);
+  ok(it.status === "sold" && it.platforms.depop.state === "delist", "marked sold by mistake");
+  ok(it.log.filter((l) => /sold/i.test(l.what)).length === 1 && /Sold on Grailed for \$110 \(marked by you\)/.test(it.log.at(-1).what), "the history says it once: “Sold on Grailed for $110 (marked by you)”");
+  const un = await call("POST", `/api/closet/items/${r1}/unsold`, {});
+  it = await get(r1);
+  ok(un.status === 200 && it.status === "listed" && !it.sold && it.platforms.depop.state === "live" && it.platforms.vinted.state === "review" && it.platforms.grailed.state === "off", "Undo: not sold puts the item and every listing back");
+  ok((await call("POST", `/api/closet/items/${r1}/unsold`, {})).status === 409, "undo on an item that isn't sold is refused");
+  const tookDown = markSold(it, "vinted", 100, AT).item; tookDown.platforms.depop.state = "removed";
+  ok(unmarkSold(tookDown, AT).item.platforms.depop.state === "removed", "a listing you took down after the sale stays down after an undo");
+  const old = markSold(it, "depop", 100, AT).item; delete old.sold.before; // sold before undo existed
+  ok(unmarkSold(old, AT).item.platforms.depop.state === "live" && unmarkSold(old, AT).item.status === "listed", "an older sale without a record goes back by its links");
+
+  // a Vinted link pasted without https://
+  ok(normalizeListingUrl("vinted.com/items/123-tee") === "https://vinted.com/items/123-tee" && normalizeListingUrl(" http://www.depop.com/products/x ") === "https://www.depop.com/products/x", "links without https:// get it added");
+  const v = await call("POST", `/api/closet/items/${r1}/platform/vinted`, { state: "live", url: "www.vinted.com/items/777-jacket" });
+  it = await get(r1);
+  ok(v.status === 200 && it.platforms.vinted.url === "https://www.vinted.com/items/777-jacket" && it.platforms.vinted.ref === "777", "a Vinted link without https:// is saved");
+  ok((await call("POST", `/api/closet/items/${r1}/platform/vinted`, { state: "live", url: "evil.example/items/1" })).status === 400, "…but still only Vinted's own site");
+
+  // search: accents, apostrophes, the description
+  const sItem = { ...blankItem({ id: "s", serial: "CL-26-0042", at: AT }), brand: "Comme des Garçons", title: "Levi's 501 jeans", description: "Selvedge denim from Japan" };
+  ok(matches(sItem, "garcons") && matches(sItem, "Garçons") && matches(sItem, "levis") && matches(sItem, "LEVI'S 501") && matches(sItem, "selvedge"), "search ignores accents and apostrophes and looks in the description");
+  ok(matches(sItem, "cl-26-0042") && !matches(sItem, "nike"), "…and still finds serials, and nothing else");
+
+  // a restart in the middle of a fill or a background removal never leaves it working forever
+  closet.flush();
+  const disk = JSON.parse(fs.readFileSync(path.join(dataDir, "closet.json"), "utf8"));
+  const d0 = disk.items.find((x) => x.id === r1);
+  d0.ai = { ...d0.ai, state: "working" }; d0.photos[0].cut = "working";
+  fs.writeFileSync(path.join(dataDir, "closet.json"), JSON.stringify(disk));
+  const restarted = createCloset({ ROOT, dataDir, ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  const ri = restarted.view().items.find((x) => x.id === r1);
+  ok(ri.ai.state === "error" && /restarted.*Fill in again/.test(ri.ai.msg), "after a restart, an unfinished fill says to press Fill in again");
+  ok(ri.photos[0].cut === false && /Remove background again/.test(ri.photos[0].cutMsg), "…and an unfinished background removal can be started again");
+  restarted.stop();
+
+  // no AI connected: no fill, no red error on the item
+  const noAI = createCloset({ ROOT, dataDir: path.join(TMP, "data", "noai"), ai: { ready: () => false, fill: async () => { throw new Error("no"); } }, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, log: () => {} });
+  const nsrv = http.createServer((req, res) => noAI.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
+  await new Promise((r) => nsrv.listen(0, "127.0.0.1", r));
+  const NB = `http://127.0.0.1:${nsrv.address().port}`;
+  const ni = (await (await fetch(NB + "/api/closet/items", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()).item.id;
+  await fetch(`${NB}/api/closet/items/${ni}/photos`, { method: "POST", headers: { "content-type": "image/jpeg" }, body: JPG });
+  const nf = await fetch(`${NB}/api/closet/items/${ni}/fill`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  ok(nf.status === 409 && /Connect ChatGPT/.test((await nf.json()).error) && noAI.view().items[0].ai.state === "idle", "no AI connected: Fill in says to connect ChatGPT and the item stays calm");
+  ok(noAI.view().info.nextSerial.endsWith("-0002"), "Settings shows the real next serial number");
+  noAI.stop(); nsrv.close();
+
+  // Publish everywhere answers how each marketplace went
+  const pAll = await mk({ ...FULL, title: "Nike fleece" });
+  fs.rmSync(path.join(process.env.CLOSET_HOME, "browser", "grailed", "account.json"));
+  const pr = await call("POST", `/api/closet/items/${pAll}/publish`, {});
+  const by = Object.fromEntries(pr.j.results.map((r) => [r.platform, r]));
+  ok(["queued", "posting"].includes(by.depop.state) && by.grailed.state === "needs" && by.grailed.need === "signin" && by.vinted.state === "review", "publish answers per marketplace: started, sign in first, post it yourself");
+  ok(!/copy kit/i.test(by.grailed.msg + by.vinted.msg) && /Sign in to Grailed/.test(by.grailed.msg), "…in plain words");
+  await until(async () => (await get(pAll)).platforms.depop.state === "live");
+
+  // a marketplace sign-in says how it went
+  signinSays = { state: "needs", msg: "It doesn't look like the sign-in finished." };
+  await call("POST", "/api/closet/signin/grailed", {});
+  ok(await until(async () => (await state()).info.platforms.grailed.signin?.state === "needs"), "a sign-in that didn't finish is reported");
+  signinSays = { state: "signed-in", msg: "Signed in." };
+  await call("POST", "/api/closet/signin/grailed", {});
+  ok(await until(async () => (await state()).info.platforms.grailed.signin?.state === "signed-in"), "…and so is one that worked");
+  signinSays = null;
+  await call("POST", "/api/closet/signin/grailed", {});
+  ok(await until(async () => (await state()).info.platforms.grailed.signin?.state === "error"), "a window that closed without an answer is an error, not “it worked”");
+  fs.writeFileSync(path.join(process.env.CLOSET_HOME, "browser", "grailed", "account.json"), "{}");
+
+  // no posting browser yet: the Closet sets it up itself, then posts
+  const nb = await mk({ ...FULL, title: "Patagonia fleece" });
+  noBrowser.add("grailed"); jobsSeen.length = 0;
+  await call("POST", `/api/closet/items/${nb}/publish`, { platforms: ["grailed"] });
+  ok(await until(async () => (await get(nb)).platforms.grailed.state === "live", 4000), "no browser: it's downloaded by itself and the post goes on");
+  ok(spawned.some((a) => a[1] === "install" && a[2] === "chromium" && a[0].endsWith("cli.js")) && (await state()).info.browser.state === "ready", "…with Playwright's own installer, no command to type");
+  ok(jobsSeen.filter((j) => j.platform === "grailed").length === 2, "…and the post is tried once more");
+
+  // the serial in listings can be turned off
+  const withRef = listingFor("grailed", await get(nb)), noRef = listingFor("grailed", await get(nb), { ref: false });
+  ok(/Ref CL|Ref KC/.test(withRef.description) && !/Ref /.test(noRef.description), "listings end with “Ref <serial>” unless it's turned off");
+  await call("POST", "/api/closet/settings", { showRef: false });
+  ok((await state()).settings.showRef === false, "…in Settings");
+  await call("POST", "/api/closet/settings", { showRef: true });
+
+  // the spreadsheet in plain words
+  const sheetCsv = await (await fetch(`${BASE}/api/closet/export.csv`)).text();
+  const rows = sheetCsv.split("\r\n");
+  ok(!/,off,|,needs,|,delist,/.test(sheetCsv) && sheetCsv.includes(PSTATE_LABEL.off) && sheetCsv.includes(",Live,"), "the spreadsheet says “Not posted” and “Live”, not internal codes");
+  ok(/,\d{4}-\d{2}-\d{2} \d{2}:\d{2},/.test(sheetCsv) && !/T\d{2}:\d{2}:\d{2}\.\d{3}Z/.test(sheetCsv), "dates in this computer's time, not ISO timestamps");
+  ok(sheetCsv.includes(`${BASE}/api/closet/photo/ph_`) && rows[0].includes("Photo"), "photo links open from this computer");
+}
 closet.stop(); srv.close();
 
 // ------------------------------------------------------------------ keys
@@ -353,7 +484,11 @@ closet.stop(); srv.close();
   const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
   ok(cfg.other === "keep-me" && cfg.anthropicKey === GOOD && cfg.mail.host === "imap.gmail.com" && cfg.mail.pass === "abcdabcdabcdabcd", "saved beside the other keys, host found from the address");
   ok(mailOk.mail === "m…@gmail.com" && !JSON.stringify(mailOk).includes("abcdabcd") && !JSON.stringify(mailOk).includes(GOOD), "the status never shows a key or password");
-  ok((await save("mail", { value: { user: "me@unknownmail.zz", pass: "abcdabcdabcdabcd" } })).status === 400, "an unknown provider needs its IMAP host");
+  const unk = await save("mail", { value: { user: "me@unknownmail.zz", pass: "abcdabcdabcdabcd" } });
+  ok(unk.status === 400 && unk.needHost === true && /Mail server/.test(unk.error), "an unknown provider asks for its mail server (the site shows the box)");
+  const withHost = await save("mail", { value: { user: "me@unknownmail.zz", pass: "abcdabcdabcdabcd", host: "imap.unknownmail.zz" } });
+  ok(withHost.status === 200 && JSON.parse(fs.readFileSync(cfgPath, "utf8")).mail.host === "imap.unknownmail.zz", "…and connects once it's filled in");
+  ok(/look like an OpenAI API key/.test((await save("openai", { value: "not a key" })).error), "“an OpenAI API key”, not “a OpenAI”");
   await save("claude", { remove: true });
   ok(!JSON.parse(fs.readFileSync(cfgPath, "utf8")).anthropicKey, "the Claude key can be removed");
   ks.close();
