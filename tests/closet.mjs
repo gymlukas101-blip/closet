@@ -502,6 +502,8 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
     const sz = (size, extra = {}) => ({ ...sItem, title: "", brand: "", description: "", tags: [], size, ...extra });
     ok(matches(sz("L"), "L") && !matches(sz("M"), "L") && matches(sz("XL"), "xl"), "a one-letter search is a size, not a letter in every serial number");
     ok(matches(sz("32x34"), "32") && matches(sz("W32 L34"), "34") && matches(sz("US10"), "10") && !matches(sz("M"), "32") && !matches(sz("S", { brand: "H&M" }), "M"), "…a number finds sizes written any way (32x34, W32 L34, US10), and M isn't H&M");
+    ok(["t-shirt", "t shirt", "band t-shirt", "v neck"].every((q) => matches(sz("M", { title: "Vintage band t-shirt, v-neck" }), q)) && ["h&m", "H&M", "h&m tee"].every((q) => matches(sz("S", { brand: "H&M", title: "Tee" }), q))
+      && matches(sz("M", { brand: "J.Crew" }), "j.crew") && matches(sz("M", { brand: "G-Star" }), "g star") && !matches(sz("M", { brand: "Nike" }), "t-shirt"), "…and a letter inside a longer search is a word: t-shirt, h&m, j.crew, v neck");
     ok(matches(sz("M", { brand: "Levi's" }), "le") && matches(sz("M"), "cl"), "…and two letters are the start of a word, so the list doesn't empty while typing");
   }
 

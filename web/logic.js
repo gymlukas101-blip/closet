@@ -366,9 +366,10 @@ export function matches(it, q, filter = "all") {
   // where no other digit touches it ("32" in "32x34", "W32 L34", not in "132"); one letter is a size ("L", "M"); two
   // letters are a size ("XL") or the start of a word ("le" on the way to "Levi's").
   const short = (w) => /^\d+$/.test(w) ? new RegExp(`(^|\\D)${w}(\\D|$)`).test(words)
-    : w.length === 1 ? size.includes(" " + w + " ") : size.includes(" " + w + " ") || hay.includes(" " + w);
-  if (fold(q).length > 2 && fold(it.serial).includes(fold(q))) return true; // a serial number, typed or scanned, whole or in part
-  return fold(q).split(" ").filter(Boolean).every((w) => (w.length <= 2 ? short(w) : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
+    : w.length === 1 ? (alone ? size : words).includes(" " + w + " ") : size.includes(" " + w + " ") || hay.includes(" " + w);
+  const fq = fold(q), alone = !fq.includes(" "); // a letter by itself is a size; inside a longer search ("t-shirt", "h&m", "j.crew") it is a word
+  if (fq.length > 2 && (fold(it.serial).includes(fq) || words.includes(" " + fq + " "))) return true; // a serial number, whole or in part; or the exact words
+  return fq.split(" ").filter(Boolean).every((w) => (w.length <= 2 ? short(w) : hay.includes(w)) || (w.length > 3 && hay.replace(/ /g, "").includes(w)));
 }
 
 // ------------------------------------------------------------------ sale e-mails

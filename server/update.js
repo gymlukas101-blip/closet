@@ -86,6 +86,11 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
     return mem.sha || "";
   }
   async function latest() {
+    if (isGit) { // a cloned copy asks its own home, with the sign-in git already has (so a private home needs no token)
+      const r = await run("git", ["ls-remote", "origin", "refs/heads/" + branch], { cwd: ROOT, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      const sha = r.code === 0 ? (r.out.match(/^([0-9a-f]{40})\s+refs\/heads\//m) || [])[1] : "";
+      if (sha) return sha;
+    }
     const token = readCfg().updateToken;
     const r = await fetchImpl(`${api}/repos/${repo}/commits/${branch}`, { headers: { accept: "application/vnd.github.sha", "user-agent": "closet-updater", ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(20000) });
     if (r.status === 401 || r.status === 403 || r.status === 404) throw Object.assign(new Error("The Closet's home on GitHub can't be read from here, so updates are off."), { quiet: true });
@@ -181,7 +186,9 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
           const lock0 = fs.existsSync(path.join(ROOT, "package-lock.json")) ? sha256(path.join(ROOT, "package-lock.json")) : "";
           // nothing newer at this copy's own home (a fork, a mirror, or it is ahead): leave it, and save no copy for it
           const fetched = await git("fetch", "origin", branch), behind = fetched.code === 0 ? await git("rev-list", "--count", "HEAD..FETCH_HEAD") : { code: 1, out: "" };
-          if (behind.code !== 0 || !(Number(behind.out.trim()) > 0)) { state = "yours"; msg = "This copy follows another home than the Closet's own (or is ahead of it), so it's left alone. Update it with git."; return info(); }
+          if (fetched.code !== 0) { state = "current"; msg = "This copy's home on GitHub couldn't be reached just now. It tries again later."; return info(); }
+          const ahead = await git("rev-list", "--count", "FETCH_HEAD..HEAD");
+          if (behind.code !== 0 || !(Number(behind.out.trim()) > 0) || ahead.code !== 0 || Number(ahead.out.trim()) > 0) { state = "yours"; msg = "This copy has work of its own (or follows another home than the Closet's), so it's left alone. Update it with git."; return info(); }
           await whenIdle();
           state = "updating"; msg = "Updating…";
           backupData(stateDir, "update-" + now().toISOString().slice(0, 19).replace(/[:T]/g, "-"));

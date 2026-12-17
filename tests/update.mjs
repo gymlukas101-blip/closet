@@ -199,7 +199,20 @@ fs.writeFileSync(path.join(HOME, "browser", "depop", "profile", "Cookies"), "coo
   if (fs.existsSync(path.join(g, ".git")) && git(g, "rev-parse", "HEAD").status === 0) {
     const gu = createUpdater({ ROOT: g, stateDir: path.join(TMP, "home-git"), repo: "o/r", api: API, canRestart: true, restart: () => gcalls.push("restart"), idleWaitMs: 100 });
     head = V.three; const gr = await gu.check();
-    ok(gr.state === "yours" && !gcalls.length, `a git copy with nothing new at its own home doesn't restart (${JSON.stringify(gr)})`);
+    ok(["current", "yours"].includes(gr.state) && !gcalls.length, `a git copy with nothing new at its own home doesn't restart (${JSON.stringify(gr)})`);
+    // its home gets a new commit: the copy asks git itself (no GitHub token needed), pulls it and restarts once
+    const other = path.join(TMP, "other"); git(TMP, "clone", "-q", bare, other); git(other, "checkout", "-q", "-B", "main");
+    fs.appendFileSync(path.join(other, "web", "app.css"), "\n/* from the other computer */\n"); git(other, "commit", "-qam", "two"); git(other, "push", "-q", "origin", "main");
+    const want = git(other, "rev-parse", "HEAD").stdout.trim();
+    const gr2 = await createUpdater({ ROOT: g, stateDir: path.join(TMP, "home-git"), repo: "o/r", api: "http://127.0.0.1:9", canRestart: true, restart: () => gcalls.push("restart"), idleWaitMs: 100 }).check();
+    ok(gr2.state === "restarting" && gcalls.length === 1 && git(g, "rev-parse", "HEAD").stdout.trim() === want && fs.readFileSync(path.join(g, "web", "app.css"), "utf8").includes("from the other computer"), `a git copy takes a change pushed from another computer, by itself, without GitHub's API (${JSON.stringify(gr2)})`);
+    // …and one with work of its own that isn't pushed is left alone
+    fs.appendFileSync(path.join(g, "README.md"), "\nmine\n"); git(g, "commit", "-qam", "mine");
+    fs.appendFileSync(path.join(other, "README.md"), "\ntheirs\n"); git(other, "commit", "-qam", "three"); git(other, "push", "-q", "origin", "main");
+    const before = fs.existsSync(path.join(TMP, "home-git", "backups")) ? fs.readdirSync(path.join(TMP, "home-git", "backups")).length : 0;
+    const gr3 = await createUpdater({ ROOT: g, stateDir: path.join(TMP, "home-git"), repo: "o/r", api: "http://127.0.0.1:9", canRestart: true, restart: () => gcalls.push("restart"), idleWaitMs: 100 }).check();
+    const after = fs.existsSync(path.join(TMP, "home-git", "backups")) ? fs.readdirSync(path.join(TMP, "home-git", "backups")).length : 0;
+    ok(gr3.state === "yours" && gcalls.length === 1 && before === after, `a git copy with unpushed work of its own is left alone, and no backup is made for it (${JSON.stringify(gr3)})`);
   }
 }
 
