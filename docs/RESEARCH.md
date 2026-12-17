@@ -400,3 +400,30 @@ next, is in docs/AUTONOMY.md.
 - **Logos:** Simple Icons has a Claude mark but no OpenAI mark. Both marks on the buttons come from LobeHub Icons
   (`@lobehub/icons-static-svg`, MIT), unaltered. OpenAI's guidance: label the button "Continue with ChatGPT", don't
   alter the logo, and don't imply endorsement.
+
+## Testing with real photos, and the sign-in round trips (checked 2026-12-17)
+
+- **Photos.** 29 photos of clothes taken by people: 18 from Open Images V7 (CC BY, Flickr, 1024 px: coats, jackets,
+  jeans, hats, shoes, shorts, dresses), 6 from the CC0 clothing-dataset-small (400 px phone shots), 4 deliberately
+  bad copies of one tee (blurry, dark, heavy JPEG, tiny) and a 4032x3024 phone photo stored sideways with EXIF
+  rotation. Each was uploaded through the site's own photo input.
+- **IMG.LY alone:** 20 clean in 3-6 s each, including all the bad copies. It failed on a blue track jacket on a
+  patterned rug (kept only the zip), on its phone copy and on a jeans close-up, and left see-through patches on a
+  cap, a black coat, a hoodie and yellow shorts, a halo on a fedora, and a hanging string on shoes. IMG.LY's "large"
+  model isn't shipped in 1.4.5; "small" gave no transparency.
+- **BiRefNet-lite** (rembg's ONNX file, MIT) fixed every one of those except the extreme jeans close-up. In Node it
+  needs about 6 GB for a moment (Python's rembg took 12 GB) and 20-25 s on 4 cores, so it runs only when the first
+  cut-out's mask looks wrong: within the piece's box, under 30% solid or over 6% half see-through.
+- A bug found on the way: sharp returns 3 channels after resizing a 1-channel mask, which striped the cut-outs. The
+  worker now takes the first channel and checks the mask's size.
+- **ChatGPT:** "Continue with ChatGPT" opens OpenAI's real "Sign in to ChatGPT" page (email, Google, Apple, Microsoft,
+  phone) in 1.4 s, with PKCE (S256) and the return address http://127.0.0.1:5191/auth/callback. With a stand-in
+  OpenAI that signs in at once, the window closed and the site said "Signed in to ChatGPT as ..." 1.8 s after the
+  click. A real account's sign-in wasn't tried.
+- **Claude:** the Console link opens https://platform.claude.com/keys/api-keys. A pasted key connects by itself;
+  a made-up key got Anthropic's real refusal, shown as "Anthropic didn't accept that key".
+- **Depop, Grailed, Vinted:** each window opens at the sell page and is sent to the marketplace's own sign-in
+  (Depop: /login after a Cloudflare check of about 13 s; Grailed: /users/sign_up; Vinted:
+  /member/register/select_type, with Continue with Google). The helper had taken Depop's Cloudflare check page as
+  signed in; it now waits for the sell form itself (a description box), seen twice in a row, then shows "Signed in"
+  and closes the window by itself. Real accounts weren't signed in to.

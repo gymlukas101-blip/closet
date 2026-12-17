@@ -92,7 +92,10 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   const JOBS = path.join(STATE, "jobs");
   fs.mkdirSync(PHOTOS, { recursive: true });
   let st = load();
-  const cut = cutout || createCutout({ readCfg, log });
+  // a photo the first background remover got wrong is cut again once the second one has downloaded
+  const cut = cutout || createCutout({ readCfg, log, onSecondReady: () => {
+    for (const it of st.items) for (const p of it.photos || []) if (p.cutDoubt && roleOf(p) === "item" && p.cut !== "working") { p.cut = "working"; put(it); cutLater(it.id, p.id); }
+  } });
   // CLOSET_AI_STUB (tests and screenshots only): a JSON file with a ready-made fill, returned after 4 s instead of asking the AI
   const brain = ai || (process.env.CLOSET_AI_STUB ? { ready: () => true, fill: async () => { await new Promise((r) => setTimeout(r, 4000)); return { fill: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB, "utf8")), usage: { input: 0, output: 0, searches: 0 }, model: "stub" }; },
       review: async () => { await new Promise((r) => setTimeout(r, 3000)); return { review: JSON.parse(fs.readFileSync(process.env.CLOSET_AI_STUB.replace(/\.json$/, ".review.json"), "utf8")), usage: {}, model: "stub" }; } }
@@ -234,6 +237,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const p = it.photos.find((x) => x.id === pid); if (!p) return;
     if (roleOf(p) !== "item") { p.cutKept = !!r.ok; p.cut = null; p.v = Date.now(); put(it); return; } // it became a flaw or tag photo meanwhile
     p.cut = r.ok ? true : false; p.cutMsg = r.ok ? "" : r.msg; p.v = Date.now();
+    if (r.doubt) p.cutDoubt = true; else delete p.cutDoubt;
+    // a cut-out judged wrong leaves no old one behind (the photo is shown as taken)
+    if (!r.ok && r.bad) for (const k of ["-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(pid, k), { force: true });
     p.studio = fs.existsSync(photoPath(pid, "-studio.jpg")); // the copy kit and posts use it only when it exists
     put(it);
   }
@@ -785,7 +791,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
         if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
         busy.add(b);
-        signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there, then close it.`, at: now().toISOString() };
+        signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there: it closes by itself once you're in.`, at: now().toISOString() };
         const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
         // the helper's last line says how it went: signed in, not finished, or an error (no browser yet: set it up)
         let buf = "", last = null;
@@ -801,7 +807,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           changed(); next();
         });
         changed();
-        return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there, then close it.` });
+        return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there: it closes by itself once you're in.` });
       }
       if (a === "browser" && b === "setup" && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Do this on the computer the Closet runs on." });

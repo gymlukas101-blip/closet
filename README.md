@@ -39,7 +39,7 @@ origin**. For bigger changes, make a branch first (**Branch › New branch**) an
 | **ChatGPT or Claude** | Fills in listings and researches prices | Press **Continue with ChatGPT** on the computer the Closet runs on, or **Connect Claude** (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent. For an e-mail provider the Closet doesn't know, a **Mail server** box appears: ask your provider for its IMAP server name |
-| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. Your password goes only to the marketplace |
+| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. It closes by itself once you're in. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
 
 ## Signing in, once
@@ -259,6 +259,11 @@ The sign-in buttons show the OpenAI and Claude marks unaltered (from [LobeHub Ic
 MIT; `AI_LOGOS` in `web/brands.js`). They are OpenAI's and Anthropic's trademarks and don't mean either endorses the
 Closet.
 
+Background removal uses [IMG.LY's background-removal-node](https://github.com/imgly/background-removal-js)
+(AGPL-3.0: this source code goes with the app) and, as a second opinion, the BiRefNet-lite model
+([BiRefNet](https://github.com/ZhengPeng7/BiRefNet), MIT, as packaged by [rembg](https://github.com/danielgatis/rembg)).
+Both are downloaded on first use, not shipped in this repository.
+
 ## Your data
 
 Everything that is yours lives outside this folder, so updating the code never touches it:
@@ -268,7 +273,8 @@ Everything that is yours lives outside this folder, so updating the code never t
 - Linux: `~/.local/share/Closet`
 
 That folder holds `closet.json` (the inventory), `photos/`, `config.json` (your keys: owner-only, never shown back),
-the background-removal engine (installed on first use, about 190 MB) and the marketplace browser profiles.
+the background-removal engine (installed on first use, about 190 MB, plus a 224 MB second engine on computers with
+12 GB of memory or more) and the marketplace browser profiles.
 **Settings › Export everything as a spreadsheet** gives you a CSV of every item.
 
 The phone link holds a private key: only your own devices should have it. A device without it gets nothing. Lost a
@@ -295,7 +301,8 @@ server/settings.js   your sign-ins and keys (ChatGPT, OpenAI, Claude, Photoroom,
 server/openai.js     Sign in with ChatGPT (OAuth with PKCE, ID token checks, refresh) and OpenAI's Responses API
 server/logos.js      brand and marketplace logos (web/brands.js lists them)
 server/ai.js         fills in the listing from the photos with a web price search: ChatGPT, else OpenAI, else Claude
-server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use
+server/cutout.js     background removal: Photoroom, else @imgly/background-removal-node installed on first use; a
+                     doubtful cut-out gets a second opinion from BiRefNet-lite (server/cutout2.mjs, 12 GB+ computers)
 server/mail.js       sale e-mails over IMAP
 server/post.mjs      the posting helper (Playwright, your signed-in browser profile); also reads a listing's numbers
 server/mcp.js        the Closet as an MCP server for Claude (stdio, no dependencies)

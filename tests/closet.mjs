@@ -21,7 +21,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "closet-test-"));
 process.env.CLOSET_HOME = path.join(TMP, "home"); // the data, keys, job files and profiles go here, never the real folder
 const { createCloset, MODES } = await import("../server/closet.js");
 const { createSettings } = await import("../server/settings.js");
-const { prune } = await import("../server/cutout.js");
+const { prune, maskScore, better, createCutout } = await import("../server/cutout.js");
 const { readCounts, readPage } = await import("../server/post.mjs");
 const { queryFor, toComp } = await import("../server/comps.js"); // after CLOSET_HOME: it reads the data folder's path when loaded
 
@@ -958,6 +958,35 @@ closet.stop(); srv.close();
   ok(fs.readdirSync(d).length === 1 && fs.readdirSync(path.join(d, process.platform)).length === 1, "…and other systems' files");
 }
 
+// ------------------------------------------------------------------ the cut-out check and the second opinion
+{
+  const W = 40, H = 40, mask = (f) => { const a = Buffer.alloc(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) a[y * W + x] = f(x, y); return a; };
+  const clean = maskScore(mask((x, y) => (x >= 10 && x < 30 && y >= 5 && y < 35 ? 255 : 0)), W, H);
+  ok(clean.ok && !clean.failed && clean.solid === 1, `a solid piece is a good cut-out (${JSON.stringify(clean)})`);
+  const haze = maskScore(mask((x, y) => (x >= 10 && x < 30 && y >= 5 && y < 35 ? (x < 20 ? 255 : 120) : 0)), W, H);
+  ok(!haze.ok && !haze.failed, "half see-through (a hoodie or a dark coat partly gone) is a doubtful one");
+  const shreds = maskScore(mask((x, y) => ((x === 2 && y === 2) || (x === 37 && y === 37) || (x === 20 && y < 4) ? 255 : 0)), W, H);
+  ok(!shreds.ok && shreds.failed, "a few bits left across the photo (only the zip kept) is a failed one");
+  ok(maskScore(Buffer.alloc(W * H), W, H).failed, "nothing kept: failed");
+  ok(better(haze, clean) && !better(clean, haze), "the second opinion is kept only when it's cleaner");
+
+  // the second engine's download: checked against its checksum, only on a computer with the memory for it
+  const body = Buffer.from("model bytes"), sha = (await import("node:crypto")).createHash("sha256").update(body).digest("hex");
+  const fake = (b) => async () => new Response(b);
+  const dir = path.join(TMP, "engine2");
+  let readyCalls = 0;
+  const small = createCutout({ engineDir: dir, second: { url: "x", sha256: sha, file: "m.onnx", minMemory: 12e9 }, memory: 8e9, fetchImpl: () => { throw new Error("asked"); } });
+  ok(small.info().second === "off" && (await small.fetchSecond()) === false, "a computer under 12 GB doesn't download the second engine");
+  const badSum = createCutout({ engineDir: dir, second: { url: "x", sha256: "0".repeat(64), file: "m.onnx", minMemory: 1 }, memory: 16e9, fetchImpl: fake(body) });
+  ok((await badSum.fetchSecond()) === false && badSum.info().second === "failed" && !fs.existsSync(path.join(dir, "models", "m.onnx")) && !fs.existsSync(path.join(dir, "models", "m.onnx.part")),
+    "a download that doesn't match its checksum is thrown away");
+  const good = createCutout({ engineDir: dir, second: { url: "x", sha256: sha, file: "m.onnx", minMemory: 1 }, memory: 16e9, fetchImpl: fake(body), onSecondReady: () => readyCalls++ });
+  ok((await good.fetchSecond()) === true && good.info().second === "ready" && fs.readFileSync(path.join(dir, "models", "m.onnx"), "utf8") === "model bytes" && readyCalls === 1,
+    "a good download is kept, and the photos in doubt are cut again");
+  const offline = createCutout({ engineDir: path.join(TMP, "engine3"), second: { url: "x", sha256: sha, file: "m.onnx", minMemory: 1 }, memory: 16e9, allowInstall: false, fetchImpl: fake(body) });
+  ok((await offline.fetchSecond()) === false && offline.info().second === "missing", "with installs off, nothing is downloaded");
+}
+
 // ------------------------------------------------------------------ the app's own server
 {
   const home = path.join(TMP, "apphome"), port = 20000 + Math.floor(Math.random() * 20000);
@@ -1097,6 +1126,43 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     await cm.sold("Levis 501");
     ok(algoliaAsked.length === 1, "the kept key is used again, without opening the page");
     if (env0 === undefined) delete process.env.CLOSET_BROWSER; if (sb0 === undefined) delete process.env.CLOSET_NO_SANDBOX;
+  }
+  { // signing in to a marketplace: a window at its sell page that closes by itself once you're in, and never before
+    const { signIn } = await import("../server/post.mjs");
+    const ss = http.createServer((req, res) => {
+      const inn = /(^|;\s*)s=1/.test(req.headers.cookie || ""), u = req.url;
+      res.writeHead(200, { "content-type": "text/html" });
+      if (u.startsWith("/products/create")) return res.end(inn ? "<title>Sell</title><form><label>Description<textarea></textarea></label><button>Post</button></form>"
+        : "<title>Sell</title><p>Loading…</p><script>setTimeout(() => location.href = '/login/?redirect=/products/create/', 600)</script>"); // a signed-out visitor is sent on after a moment
+      if (u.startsWith("/login")) return res.end(`<title>Log in</title><label>Email<input type=email></label>${u.includes("auto") ? "<script>setTimeout(() => { document.cookie = 's=1; path=/'; location.href = '/products/create/'; }, 1200)</script>" : ""}`);
+      if (u.startsWith("/auth")) return res.end("<title>Verify</title><label>Password<input type=password></label>");
+      if (u.startsWith("/check")) return res.end("<title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p>"); // a bot check, which Depop shows first
+      res.end("");
+    });
+    await new Promise((r) => ss.listen(0, "127.0.0.1", r));
+    const sb = `http://127.0.0.1:${ss.address().port}`;
+    const env0 = process.env.CLOSET_BROWSER, sb0 = process.env.CLOSET_NO_SANDBOX;
+    if (!env0 && fs.existsSync("/opt/pw-browsers/chromium")) process.env.CLOSET_BROWSER = "/opt/pw-browsers/chromium";
+    process.env.CLOSET_NO_SANDBOX = "1";
+    const w0 = process.stdout.write; // the helper's answer line goes to the Closet; the test reads what signIn returns
+    const run = async (name, base, timeoutMs) => {
+      const profile = path.join(TMP, "si-" + name, "profile"); fs.mkdirSync(profile, { recursive: true });
+      process.stdout.write = () => true;
+      const t = Date.now();
+      try { return { ...(await signIn("depop", { base, headless: true, profile, everyMs: 200, settleMs: 1000, timeoutMs })), secs: (Date.now() - t) / 1000, account: fs.existsSync(path.join(TMP, "si-" + name, "account.json")) }; }
+      finally { process.stdout.write = w0; }
+    };
+    const out = await run("out", sb, 4000);
+    ok(out.state === "needs" && !out.account, `sign-in: the sell page sending you to Log in isn't taken as signed in (${JSON.stringify(out)})`);
+    // (base + the sell page's path: "…/auth?x" opens a page that asks for a password, "…/login/auto#" one that signs in)
+    const pw = await run("pw", sb + "/auth?x", 3000).catch((e) => ({ error: e.message }));
+    ok(pw.state === "needs" && !pw.account, `sign-in: a page still asking for a password isn't signed in either (${JSON.stringify(pw)})`);
+    const chk = await run("chk", sb + "/check?x", 3000).catch((e) => ({ error: e.message }));
+    ok(chk.state === "needs" && !chk.account, `sign-in: an "are you human?" check page isn't signed in (${JSON.stringify(chk)})`);
+    const auto = await run("auto", sb + "/login/auto#", 15000).catch((e) => ({ error: e.message }));
+    ok(auto.state === "signed-in" && auto.account && auto.secs < 8, `sign-in: once the sell page shows you signed in, it says so and closes by itself (${JSON.stringify(auto)})`);
+    if (env0 === undefined) delete process.env.CLOSET_BROWSER; if (sb0 === undefined) delete process.env.CLOSET_NO_SANDBOX;
+    ss.close();
   }
   const busy_ = await runHelper("stats", { url: base + "/busy" });
   ok(!busy_.some((m) => m.page) && ["error", "closed"].includes(busy_.at(-1)?.state), `stats: a busy marketplace (429) isn't taken as gone (${JSON.stringify(busy_)})`);

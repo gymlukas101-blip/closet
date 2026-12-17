@@ -289,20 +289,65 @@ async function waitClosed(ctx, isClosed, max) { const until = Date.now() + max; 
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 // sign in yourself; the Closet keeps only the browser profile (like any browser remembers a sign-in)
-async function signIn(platform) {
+// A window at the marketplace's sell page, signed in with this marketplace's own browser profile. You sign in there
+// yourself; once the sell page shows signed in, the window says so and closes by itself, and the Closet goes on.
+// o: { base, headless, profile, everyMs, settleMs, timeoutMs } (tests: a stand-in site and quicker checks)
+export async function signIn(platform, o = {}) {
   const P = SEL[platform];
-  if (!P) { console.log("Unknown marketplace. Use depop, grailed or vinted."); return; }
-  console.log(`\nCloset: sign in to ${cap(platform)}\nA Chrome window opens. Sign in there yourself (your password goes only to ${cap(platform)}).\nWhen you see the sell page, close the window.\n`);
-  const ctx = await launch(platform);
+  if (!P) return say({ state: "error", msg: "Unknown marketplace. Use depop, grailed or vinted." });
+  const name = cap(platform), sell = o.base ? o.base + new URL(P.sell).pathname : P.sell;
+  const everyMs = o.everyMs ?? 1500, settleMs = o.settleMs ?? 4000, timeoutMs = o.timeoutMs ?? 30 * 60e3;
+  if (!o.headless) console.error(`\nCloset: sign in to ${name}\nA window opens. Sign in there yourself (your password goes only to ${name}).\nIt closes by itself once you're in.\n`);
+  const ctx = await launch(platform, o);
+  let closed = false; ctx.on("close", () => { closed = true; });
   const page = ctx.pages()[0] || await ctx.newPage();
-  await page.goto(P.sell, { waitUntil: "domcontentloaded" }).catch(() => {});
-  let seen = false;
-  const t = setInterval(async () => { try { if (!new RegExp(P.signedOut, "i").test(page.url()) && !(await page.locator("input[type=password]").count())) seen = true; } catch {} }, 3000);
-  await new Promise((ok) => ctx.on("close", ok));
-  clearInterval(t);
-  const dir = path.dirname(profileDir(platform));
-  if (seen) fs.writeFileSync(path.join(dir, "account.json"), JSON.stringify({ signedInAt: new Date().toISOString() }));
-  say({ state: seen ? "signed-in" : "needs", msg: seen ? "Signed in." : "It doesn't look like the sign-in finished." });
+  page.on("close", () => { if (!closed) ctx.close().catch(() => {}); }); // closing the sign-in tab ends it
+  const opened = Date.now();
+  await page.goto(sell, { waitUntil: "domcontentloaded" }).catch(() => {});
+  const site = new URL(sell).hostname.replace(/^www\./, "").split(".")[0];
+  // what the page shows: "form" (the sell form: signed in for sure), "maybe" (on the marketplace, past its sign-in and
+  // sign-up pages, no password, email or user-name box, no "are you human?" check), or "" (not signed in yet)
+  const look = async () => {
+    const u = page.url();
+    if (!/^https?:/.test(u) || !new URL(u).hostname.includes(site) || new RegExp(P.signedOut, "i").test(u)) return "";
+    return await page.evaluate(() => {
+      const vis = (n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden"; };
+      const text = (document.title + " " + (document.body?.innerText || "").slice(0, 3000)).toLowerCase();
+      if (/just a moment|attention required|verify you are (a )?human|checking your browser|refresh this page|enable javascript and cookies|access denied|captcha/.test(text)
+        || document.querySelector("iframe[src*='challenges.cloudflare.com'],iframe[src*='captcha'],#challenge-running,#challenge-form")) return "";
+      if ([...document.querySelectorAll("input[type=password],input[type=email],input[autocomplete=username],input[name*=email i],input[name*=username i],input[name*=login i]")].some(vis)) return "";
+      const form = [...document.querySelectorAll("textarea,input")].some((n) => vis(n) && (n.tagName === "TEXTAREA"
+        || /descri|title|price/i.test([n.name, n.id, n.placeholder, n.getAttribute("aria-label"), n.labels?.[0]?.innerText].join(" "))));
+      return form ? "form" : "maybe";
+    }).catch(() => null); // null: the window is closing, so what it showed last stands
+  };
+  // closes by itself on the sell form, seen twice in a row; if you close the window yourself, a page that looks
+  // signed in is enough
+  let seen = false, last = "", state = "";
+  while (!closed && Date.now() - opened < timeoutMs) {
+    await sleep(everyMs);
+    if (closed || Date.now() - opened < settleMs) continue; // the sell page sends a signed-out visitor on after a moment
+    const st = await look();
+    const u = st ? page.url() : "";
+    if (st !== null && !closed) state = st;
+    if (st === "form" && u === last) { seen = true; break; }
+    last = st === "form" ? u : "";
+  }
+  if (closed && state) seen = true;
+  if (seen) {
+    fs.writeFileSync(path.join(path.dirname(o.profile || profileDir(platform)), "account.json"), JSON.stringify({ signedInAt: new Date().toISOString() }));
+    await page.evaluate((n) => {
+      const d = document.createElement("div");
+      d.textContent = "✓ Signed in to " + n + ". Going back to the Closet…";
+      d.style.cssText = "position:fixed;inset:auto 0 32px;margin:auto;width:max-content;max-width:90vw;padding:14px 22px;border-radius:14px;background:#111;color:#fff;font:600 17px/1.3 -apple-system,system-ui,sans-serif;z-index:2147483647;box-shadow:0 10px 40px #0005";
+      document.body.append(d);
+    }, name).catch(() => {});
+    await sleep(o.headless ? 50 : 1500);
+  }
+  if (!closed) await ctx.close().catch(() => {});
+  const r = { state: seen ? "signed-in" : "needs", msg: seen ? "Signed in." : "It doesn't look like the sign-in finished." };
+  say(r);
+  return r;
 }
 
 // what the sell form looks like to the helper: every input's label, placeholder and name, and a screenshot
@@ -326,7 +371,7 @@ async function calibrate(platform) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [a, b] = process.argv.slice(2);
   try {
-    if (a === "--signin") await signIn(b);
+    if (a === "--signin") await signIn(b, process.argv[4] ? { base: process.argv[4] } : {});
     else if (a === "--calibrate") await calibrate(b);
     else if (a) await runJob(JSON.parse(fs.readFileSync(a, "utf8")));
     else console.log("usage: node server/post.mjs <job.json> | --signin <platform> | --calibrate <platform>");

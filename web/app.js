@@ -1218,9 +1218,9 @@ async function signInChatGPT() {
     if (c.connected && c.plan) { stopSignin(); toast(`Signed in to ChatGPT${c.email ? " as " + c.email : ""}`, "ok", "✓"); gateDone("ai"); return; }
     if ((!c.pending && c.error) || Date.now() > signin.until) { const msg = c.error || "The sign-in timed out. Try again."; stopSignin(); toast(msg, "bad"); return; }
     if (!c.pending && !c.error && !c.connected) { stopSignin(); return; } // cancelled from another tab
-    signin.timer = setTimeout(tick, 1500);
+    signin.timer = setTimeout(tick, 1000);
   };
-  signin.timer = setTimeout(tick, 1500);
+  signin.timer = setTimeout(tick, 1000);
 }
 function stopSignin() { if (!signin) return; clearTimeout(signin.timer); try { if (signin.win && !signin.win.closed) signin.win.close(); } catch {} signin = null; renderSettingsSoon(); renderGateSoon(); }
 const renderSettingsSoon = () => { if (ui.sheet === "settings") renderSettings(); };
@@ -1267,7 +1267,7 @@ function gateAI() {
     h("h2", { id: "gate-t" }, ended ? "Your ChatGPT sign-in has ended" : "You aren't signed in to an AI yet"),
     h("p", { class: "gate-p" }, ended ? `${gateWhy("")}sign in to ChatGPT again, or connect Claude. You stay signed in after that.`
       : `${gateWhy("")}the Closet needs ChatGPT or Claude. Sign in once and it stays signed in.`.replace(/^t/, "T"))];
-  out.push(signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"),
+  out.push(signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Sign in to ChatGPT in the window that opened…"),
       h("button", { class: "txt-btn", onclick: () => signin.win?.focus?.() }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
     : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"));
   out.push(h("small", { class: "siwc-foot" }, onComputer ? "Uses your ChatGPT Plus or Pro plan. No extra bill." : "ChatGPT signs in on the computer the Closet runs on. On this phone, connect Claude instead."));
@@ -1283,7 +1283,9 @@ function gateAI() {
 function claudeSteps() {
   const err = h("small", { class: "siwc-err", hidden: true });
   const input = h("input", { class: "ck-in", type: "password", placeholder: "Paste the key: sk-ant-…", autocomplete: "off", spellcheck: "false", "aria-label": "Claude API key",
-    onkeydown: (e) => { if (e.key === "Enter") save(); } });
+    onkeydown: (e) => { if (e.key === "Enter") save(); },
+    // a whole key pasted in: connect straight away, no button to find
+    oninput: () => { if (/^sk-ant-[A-Za-z0-9_-]{30,}$/.test(input.value.trim()) && !btn.disabled) save(); } });
   const btn = h("button", { class: "small-btn fill", onclick: () => save() }, "Connect");
   async function save() {
     const v = input.value.trim(); if (!v) return input.focus();
@@ -1293,9 +1295,9 @@ function claudeSteps() {
   }
   return h("div", { class: "ck-steps" },
     h("ol", null,
-      h("li", null, h("a", { href: "https://platform.claude.com/keys/api-keys", target: "_blank", rel: "noopener noreferrer" }, "Open the Claude Console ↗"), " and sign in (Google works)."),
+      h("li", null, h("a", { href: "https://platform.claude.com/keys/api-keys", target: "_blank", rel: "noopener noreferrer", onclick: () => setTimeout(() => input.focus(), 0) }, "Open the Claude Console ↗"), " and sign in (Google works)."),
       h("li", null, "Press ", h("b", null, "Create key"), ", name it Closet, and copy it."),
-      h("li", null, "Paste it here:")),
+      h("li", null, "Paste it here. It connects by itself:")),
     h("div", { class: "ck-row" }, input, btn), err,
     h("small", { class: "ck-foot" }, "Anthropic bills the key a few cents an item. On Claude Max or Ultra? Your plan may include monthly API credits: claude.ai › Settings › Billing. Why not your Claude.ai sign-in? Anthropic allows that only in its own apps, so a key is the allowed way."));
 }
@@ -1307,7 +1309,7 @@ function gateMarket(p) {
     p === "vinted" ? h("p", { class: "gate-p sm" }, "You still post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read your listings' views and likes.") : null,
     h("p", { class: "gate-p sm" }, `If ${name} asks, tick “Remember me”. Your password goes only to ${name}.`)];
   if (!S.info?.windows) kids.push(h("p", { class: "gate-p warn" }, "The window opens on the computer the Closet runs on, so sign in from there."));
-  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Finish signing in in the ${name} window on your computer, then close it.`))
+  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Sign in to ${name} in the window that opened on your computer. It closes by itself once you're in.`))
     : h("button", { class: "siwc plat", style: `--c:${PLATFORM[p].color}`, disabled: !S.info?.windows, onclick: () => run(async () => {
         gate.waiting = true; renderGate();
         try { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }
@@ -1346,7 +1348,7 @@ function aiGroup() {
   } else {
     out.push(h("div", { class: "group siwc-card" },
       h("div", { class: "siwc-top" }, h("b", null, "Let ChatGPT fill in your listings"), h("small", null, "It reads the tags, writes the title and description, and looks up what similar pieces sold for. It uses your ChatGPT Plus or Pro plan, with no API key and no extra bill.")),
-      signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Finish signing in in the ChatGPT window…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
+      signin ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, "Sign in to ChatGPT in the window that opened…"), h("button", { class: "txt-btn", onclick: () => { signin.win?.focus?.(); } }, "Show"), h("button", { class: "txt-btn", onclick: stopSignin }, "Cancel"))
         : h("button", { class: "siwc", disabled: !onComputer, onclick: signInChatGPT }, aiMark("openai", "siwc-mark"), "Continue with ChatGPT"),
       h("small", { class: "siwc-foot" }, onComputer ? "Next, OpenAI's window lets you continue with Google, Apple, Microsoft or your e-mail." : "Do this once on the computer the Closet runs on. Your phone uses it after that."),
       c.error || c.broken ? h("small", { class: "siwc-err" }, c.error || "The ChatGPT sign-in has ended. Sign in again.") : null,
