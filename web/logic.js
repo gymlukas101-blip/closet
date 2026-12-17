@@ -4,7 +4,7 @@
 // Shapes: README.md.
 //
 // An item:
-//   { id, serial ("LB-26-0007"), at (ISO), updated (ISO), status: draft|ready|listed|sold|archived,
+//   { id, serial ("CL-26-0007"), at (ISO), updated (ISO), status: draft|ready|listed|sold|archived,
 //     title, description, brand, category, subcategory, gender, size, color, material, origin (country), condition,
 //     era, tags: [], measurements: "", cost (what you paid, $ or null), price ($ or null), floor ($ or null),
 //     estimate: { low, mid, high, confidence, why, comps: [{ title, price, where, sold, url }], at } | null,
@@ -67,7 +67,7 @@ export function netOf(platform, price) {
 // <PREFIX>-<YY>-<NNNN>: the prefix (2-4 letters, default LB), the year it was added and a running number that never
 // repeats (the counter only grows, deleted items keep theirs). Printed on the label as a QR code with the item's link.
 export function serialOf(prefix, seq, date = new Date()) {
-  const p = String(prefix || "LB").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4) || "LB";
+  const p = String(prefix || "CL").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4) || "CL";
   const yy = String(date.getFullYear()).slice(-2);
   return `${p}-${yy}-${String(Math.max(1, Math.floor(seq))).padStart(4, "0")}`;
 }

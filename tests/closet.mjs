@@ -37,10 +37,10 @@ const FILL = {
 
 // ------------------------------------------------------------------ shared rules
 {
-  ok(serialOf("lb", 7, new Date("2026-03-01T12:00:00")) === "LB-26-0007", "serial: prefix, year, padded number");
+  ok(serialOf("cl", 7, new Date("2026-03-01T12:00:00")) === "CL-26-0007", "serial: prefix, year, padded number");
   ok(serialOf("x1y!", 12345, new Date("2027-01-02T12:00:00")) === "XY-27-12345", "serial: letters only, long numbers kept");
-  ok(serialOf("", 0) .startsWith("LB-"), "serial: empty prefix falls back to LB");
-  ok(SERIAL_RE.test("LB-26-0007") && !SERIAL_RE.test("LB-2026-7"), "serial pattern");
+  ok(serialOf("", 0) .startsWith("CL-"), "serial: empty prefix falls back to CL");
+  ok(SERIAL_RE.test("CL-26-0007") && !SERIAL_RE.test("CL-2026-7"), "serial pattern");
   ok(netOf("depop", 100) === 96.25, "Depop net: 3.3% + $0.45");
   ok(netOf("grailed", 100) === 90.02, "Grailed under $120: 6% + 3.49% + $0.49");
   ok(netOf("grailed", 200) === 174.53, "Grailed from $120: 9% + 3.49% + $0.49");
@@ -49,7 +49,7 @@ const FILL = {
   ok(netOf("depop", 0) === null && netOf("nope", 10) === null, "net: no price or unknown platform → null");
   ok(roundPrice(52) === 50 && roundPrice(53) === 55 && roundPrice(12.4) === 12 && roundPrice(0) === null, "list prices round like a person sets them");
 
-  let it = blankItem({ id: "it_1", serial: "LB-26-0001", at: AT });
+  let it = blankItem({ id: "it_1", serial: "CL-26-0001", at: AT });
   ok(it.status === "draft" && PLATFORMS.every((p) => it.platforms[p].state === "off"), "a new item is a draft, posted nowhere");
   ok(!readyCheck(it).ok && readyCheck(it).miss.includes("a photo"), "a draft needs a photo before posting");
 
@@ -78,7 +78,7 @@ const FILL = {
   ok(d.title === "" && d.description.startsWith("My own title") && /#champion/.test(d.description), "Depop: no title field, hashtags at the end");
   ok(d.description.length <= 1000 && g.title.length <= 60 && v.title.length <= 100, "each platform's length limits");
   ok(g.condition === "Used" && v.condition === "Good" && d.condition === "Used - Excellent", "each platform's condition words");
-  ok(g.description.includes("Ref LB-26-0001") && g.description.includes("Made in USA"), "the serial and origin go into the description");
+  ok(g.description.includes("Ref CL-26-0001") && g.description.includes("Made in USA"), "the serial and origin go into the description");
   const long = listingFor("depop", { ...withPhoto, description: "word ".repeat(400) });
   ok(long.description.length <= 1000 && /#champion/.test(long.description), "a long Depop description is cut but keeps its hashtags");
 
@@ -105,8 +105,8 @@ const FILL = {
   ok(!parseSaleMail({ from: "sold@depop.com.evil.io", subject: "You sold", text: "" }), "a look-alike sender isn't Depop");
   ok(parseSaleMail({ from: "x@mail.depop.com", subject: "You've sold an item", text: "" })?.where === "depop", "Depop's subdomains count");
   ok(matchSale([live], m1).how === "link", "matched by the listing link");
-  ok(matchSale([live], { where: "depop", serial: "LB-26-0001", urls: [], text: "", subject: "" }).how === "serial", "matched by serial");
-  const other = { ...structuredClone(live), id: "it_2", serial: "LB-26-0002", title: "Nike Air Max 90", brand: "Nike" };
+  ok(matchSale([live], { where: "depop", serial: "CL-26-0001", urls: [], text: "", subject: "" }).how === "serial", "matched by serial");
+  const other = { ...structuredClone(live), id: "it_2", serial: "CL-26-0002", title: "Nike Air Max 90", brand: "Nike" };
   other.platforms.depop = { state: "live", url: "https://www.depop.com/products/me-nike/", ref: "me-nike" };
   ok(matchSale([live, other], { where: "depop", urls: [], text: "Your Nike Air Max 90 sold", subject: "Item sold" }).item?.id === "it_2", "matched by title words when one fits clearly");
   ok(matchSale([live, other], { where: "depop", urls: [], text: "Your item sold", subject: "Item sold" }).item === null, "no guess when nothing fits");
@@ -163,12 +163,12 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
 
 {
   let s = await state();
-  ok(s.ok && s.items.length === 0 && s.settings.prefix === "LB" && s.settings.modes.vinted === "kit", "an empty closet with default settings");
+  ok(s.ok && s.items.length === 0 && s.settings.prefix === "CL" && s.settings.modes.vinted === "kit", "an empty closet with default settings");
   ok((await call("POST", "/api/closet/items", {}, "text/plain")).status === 415, "a write without a JSON type is refused (no cross-site posts)");
   ok((await call("POST", "/api/closet/items", {}, "application/json", { origin: "https://evil.example" })).status === 403, "a write from another site is refused");
   const a = await call("POST", "/api/closet/items", {});
   const id = a.j.item.id;
-  ok(a.status === 200 && /^LB-\d{2}-0001$/.test(a.j.item.serial), "a new item gets the first serial");
+  ok(a.status === 200 && /^CL-\d{2}-0001$/.test(a.j.item.serial), "a new item gets the first serial");
   const b = await call("POST", "/api/closet/items", {});
   ok(/-0002$/.test(b.j.item.serial), "serials count up");
   await call("DELETE", `/api/closet/items/${b.j.item.id}`, {});
@@ -433,7 +433,7 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${site.address().port}`;
   const photo = path.join(TMP, "p.jpg"); fs.writeFileSync(photo, JPG);
-  const it = applyFill(blankItem({ id: "it_x", serial: "LB-26-0009", at: AT }), FILL, AT); it.photos = [{ id: "ph_x" }];
+  const it = applyFill(blankItem({ id: "it_x", serial: "CL-26-0009", at: AT }), FILL, AT); it.photos = [{ id: "ph_x" }];
   const runHelper = (mode) => new Promise((done) => {
     const jf = path.join(TMP, `job-${mode}.json`);
     fs.writeFileSync(jf, JSON.stringify({ platform: "grailed", mode, listing: listingFor("grailed", it), photos: [photo], headless: true, base, listingRe: "/listings/\\d+$", profile: path.join(TMP, "profile-" + mode) }));

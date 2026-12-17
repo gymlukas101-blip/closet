@@ -548,7 +548,7 @@ function renderSettings() {
   const I = S.info || {}, c = I.cutout || {}, m = I.mail || {};
   const mu = h("input", { type: "email", placeholder: "you@gmail.com", autocomplete: "username", "aria-label": "E-mail address" });
   const mp = h("input", { type: "password", placeholder: "App password", autocomplete: "off", "aria-label": "App password" });
-  const prefix = h("input", { type: "text", value: S.settings.prefix || "LB", maxlength: 4, "aria-label": "Serial prefix", onchange: () => run(() => api("POST", "/api/closet/settings", { prefix: prefix.value })) });
+  const prefix = h("input", { type: "text", value: S.settings.prefix || "CL", maxlength: 4, "aria-label": "Serial prefix", onchange: () => run(() => api("POST", "/api/closet/settings", { prefix: prefix.value })) });
   const dot = (tone) => h("span", { class: "okdot " + tone });
   const prk = h("input", { type: "password", placeholder: connect.photoroom ? "Photoroom key saved" : "Photoroom API key (optional)", autocomplete: "off", "aria-label": "Photoroom API key", oninput: () => { const b = prk.nextSibling; if (b && connect.photoroom) b.textContent = prk.value ? "Replace" : "Remove"; } });
   body.replaceChildren(head("Settings"),
@@ -582,7 +582,7 @@ function renderSettings() {
     h("p", { class: "hint" }, "Free on this computer. Optional: a Photoroom API key (about $0.02 a photo) gives cleaner edges on fuzzy knits and hair."),
 
     h("p", { class: "group-t" }, "Serial numbers"),
-    h("div", { class: "group" }, h("div", { class: "cell" }, h("label", null, "Prefix"), prefix), h("div", { class: "cell" }, h("span", { class: "k" }, "Next looks like"), h("span", { style: "flex:1;text-align:right;color:var(--label2);font-family:ui-monospace,Menlo,monospace" }, `${(S.settings.prefix || "LB")}-${String(new Date().getFullYear()).slice(-2)}-0001`))),
+    h("div", { class: "group" }, h("div", { class: "cell" }, h("label", null, "Prefix"), prefix), h("div", { class: "cell" }, h("span", { class: "k" }, "Next looks like"), h("span", { style: "flex:1;text-align:right;color:var(--label2);font-family:ui-monospace,Menlo,monospace" }, `${(S.settings.prefix || "CL")}-${String(new Date().getFullYear()).slice(-2)}-0001`))),
 
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),

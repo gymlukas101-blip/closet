@@ -14,6 +14,23 @@ It runs on your own computer: a small Node server and a web page, with your phon
    minutes), then opens http://localhost:5190.
    Or from a terminal: `npm install`, `npx playwright install chromium`, `npm start`.
 
+## Updates and working together
+
+The Closet's code lives in a private GitHub repository, so improvements from either of you reach the other.
+
+**Once:**
+1. Make a free account at github.com and accept the invitation to the `closet` repository (it comes by e-mail).
+2. Install [GitHub Desktop](https://desktop.github.com) (it includes git), sign in, then **File › Clone repository**
+   and pick `closet`.
+3. Start the Closet from that folder (start.cmd or start.command). If you used a zip copy before, nothing is lost:
+   your clothes, photos and sign-ins live outside the code folder (see "Your data").
+
+**To get updates:** in GitHub Desktop press **Fetch origin**, then **Pull origin**. Close the Closet's window and
+start it again.
+
+**To share your own changes:** edit, then in GitHub Desktop write a short summary, press **Commit**, then **Push
+origin**. For bigger changes, make a branch first (**Branch › New branch**) and merge it once it works.
+
 ## Set up (Settings, the gear at the top right)
 
 | What | Why | How |

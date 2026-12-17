@@ -78,7 +78,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     let s = null;
     try { s = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch {}
     if (!s || typeof s !== "object" || !Array.isArray(s.items)) s = { v: 1, seq: 0, items: [], settings: {}, unmatched: [], seenMail: [], mailMark: null };
-    s.settings = { prefix: "LB", modes: { ...DEFAULT_MODES }, autoFill: true, ...s.settings };
+    s.settings = { prefix: "CL", modes: { ...DEFAULT_MODES }, autoFill: true, ...s.settings };
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
     s.unmatched ||= []; s.seenMail ||= [];
