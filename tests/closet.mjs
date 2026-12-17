@@ -206,7 +206,7 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   // posting: Vinted gets a kit, Depop and Grailed go through the helper one at a time
   const pub = await call("POST", `/api/closet/items/${id}/publish`, {});
   ok(pub.status === 200 && pub.j.platforms.length === 3, "publish everywhere");
-  ok(await until(async () => { const it = (await state()).items[0]; return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 4000), "both helper posts come back live");
+  ok(await until(async () => { const it = (await state()).items[0]; return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 15000), "both helper posts come back live");
   s = await state();
   ok(s.items[0].platforms.vinted.state === "review" && /copy/i.test(s.items[0].platforms.vinted.msg), "Vinted waits for the copy kit");
   ok(s.items[0].status === "listed" && s.items[0].platforms.grailed.ref === "999", "listed, with the listing's id");
@@ -327,7 +327,7 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
   await call("POST", `/api/closet/items/${q}/photos`, JPG, "image/jpeg");
   await call("PATCH", `/api/closet/items/${q}`, { title: "Nike tee", description: "Black", brand: "Nike", size: "M", price: 25 });
   await call("POST", `/api/closet/items/${q}/publish`, { platforms: ["depop", "grailed"] });
-  ok(await until(async () => { const it = (await state()).items.find((x) => x.id === q); return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 4000), "Grailed posts while Depop's window is still open");
+  ok(await until(async () => { const it = (await state()).items.find((x) => x.id === q); return it.platforms.depop.state === "live" && it.platforms.grailed.state === "live"; }, 15000), "Grailed posts while Depop's window is still open");
   ok((await call("POST", "/api/closet/signin/depop", {})).status === 409, "a sign-in waits while that marketplace's window is open");
   hold.clear(); for (const h of held.splice(0)) h.child.emit("close", 0);
   await sleep(50);

@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 # your data lives outside this folder (server/paths.js); these are only in case CLOSET_HOME points here
 data/
 config.json
