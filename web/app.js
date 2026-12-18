@@ -123,9 +123,48 @@ function freshCode() {
   }
   // the server started again (an update): load its code, unless something is open; then as soon as it's closed
   // …and not under someone's typing or in the middle of a search (the timer below tries again)
-  if (a.boot !== ui.boot && !ui.sheet && !ui.q && !document.activeElement?.matches?.("input, textarea, select") && !document.querySelector("dialog[open], .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
+  if (a.boot !== ui.boot && !ui.sheet && !ui.q && !document.activeElement?.matches?.("input, textarea, select") && !document.querySelector("dialog[open]:not(.upd), .hello")) { sessionStorage.setItem("closet-was", ui.ver); location.reload(); }
 }
-setInterval(freshCode, 4000);
+setInterval(() => { freshCode(); updatePrompt(); }, 4000);
+
+// A newer version is out (the Closet checks every 20 minutes): a pop-up says so, with Update now on the Closet's
+// computer. "Later" hides it for that version until tomorrow. It goes away by itself once the update is in.
+const upd = { dlg: null, asked: "", busy: false };
+function updatePrompt() {
+  const a = S.info?.app; if (!a) return;
+  const busy = ["updating", "restarting"].includes(a.state) || upd.asked === a.latest;
+  if (!a.newer && !busy) { if (upd.dlg?.open) upd.dlg.close(); return; }
+  if (!upd.dlg?.open) {
+    if (!a.newer || document.activeElement?.matches?.("input, textarea, select") || document.querySelector("dialog[open]:not(.upd), .hello")) return;
+    let later = {}; try { later = JSON.parse(localStorage.getItem("closet-update-later") || "{}"); } catch {}
+    if (later.v === a.latest && Date.now() - later.at < 20 * 3600_000) return;
+    if (!upd.dlg) { upd.dlg = h("dialog", { class: "gate upd", "aria-labelledby": "upd-t" }); document.body.append(upd.dlg); }
+    try { upd.dlg.showModal(); } catch { upd.dlg.setAttribute("open", ""); }
+  }
+  renderUpdate();
+}
+function renderUpdate() {
+  const a = S.info?.app || {}, here = phone?.here === "computer";
+  const going = upd.busy || ["updating", "restarting"].includes(a.state) || (upd.asked && upd.asked === a.latest && a.state !== "error");
+  const later = () => { try { localStorage.setItem("closet-update-later", JSON.stringify({ v: a.latest, at: Date.now() })); } catch {} upd.dlg.close(); };
+  const text = going ? (a.state === "restarting" ? "Updated. The Closet is starting again and this page reloads by itself." : a.state === "waiting" ? a.msg : "Getting the new version and checking it. This takes about a minute; the Closet starts again by itself.")
+    : a.state === "waiting" ? a.msg
+    : !here ? "It goes in by itself on the Closet's computer within about 20 minutes, while nothing is running."
+    : a.auto ? "It takes about a minute. Your clothes, photos and sign-ins stay exactly as they are."
+    : "Close the Closet's window, then open it again with start.cmd (Windows) or start.command (Mac): it updates as it starts.";
+  const kids = [h("div", { class: "upd-icon", "aria-hidden": "true" }, "↻"),
+    h("h2", { id: "upd-t" }, going ? "Updating the Closet…" : "An update is available"),
+    h("p", { class: "gate-p" }, `${going ? "" : "A newer version of the Closet is out. "}${text}`),
+    h("small", { class: "upd-ver" }, `Version ${a.version || "?"} → ${a.latest || "?"}`)];
+  if (a.state === "error" && a.msg && !going) kids.push(h("small", { class: "siwc-err" }, a.msg));
+  if (going) kids.push(h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, a.state === "restarting" ? "Starting again…" : "Updating…")));
+  else if (here && a.auto && a.state !== "waiting") kids.push(h("button", { class: "siwc", onclick: () => run(async () => {
+    upd.asked = a.latest; upd.busy = true; renderUpdate();
+    try { await api("POST", "/api/update"); } catch (e) { upd.asked = ""; throw e; } finally { upd.busy = false; renderUpdate(); }
+  }) }, "Update now"));
+  kids.push(h("button", { class: "txt-btn gate-x", onclick: later }, going ? "Hide" : "Later"));
+  upd.dlg.replaceChildren(h("div", { class: "gate-card" }, ...kids));
+}
 const sinceTxt = (iso) => { if (!iso) return "not yet"; const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 function updateRows() {
   const a = S.info?.app; if (!a) return [];
@@ -135,7 +174,7 @@ function updateRows() {
   return [h("p", { class: "group-t" }, "Updates"),
     h("div", { class: "group" }, h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, a.auto ? "The Closet updates itself" : "Updates",
       h("small", { style: "display:block;color:var(--label2);font-size:13px" }, `${line}.${a.state === "off" && !a.checkedAt ? "" : ` Checked ${sinceTxt(a.checkedAt)}.`}`.replace("..", ".").replace("….", "…"), a.last?.state === "updated" ? ` Last updated ${sinceTxt(a.last.at)}.` : "")), btn)),
-    h("p", { class: "hint" }, (a.auto ? "New versions come in by themselves, about once an hour, while nothing is running. " : "") + "Your clothes, photos, numbers and sign-ins stay exactly as they are through an update: they live in their own folder, and a copy of the inventory file is saved before each one.")];
+    h("p", { class: "hint" }, (a.auto ? "New versions come in by themselves, within about 20 minutes, while nothing is running. " : "") + "Your clothes, photos, numbers and sign-ins stay exactly as they are through an update: they live in their own folder, and a copy of the inventory file is saved before each one.")];
 }
 async function loadConnect() {
   try { connect = await (await fetch("/api/settings")).json(); } catch { connect = {}; }
@@ -776,7 +815,7 @@ function renderPlats(it, box, actions) {
     if (!sold && ["off", "error", "removed", "needs"].includes(s.state)) {
       if (mode === "kit") btns.push(h("button", { class: "small-btn" + (s.state === "off" ? "" : " fill"), disabled: !ready.ok, onclick: () => openKit(it.id, p) }, "Post it yourself"));
       else if (s.state === "needs" && s.need === "signin" && S.info.windows) btns.push(h("button", { class: "small-btn fill", onclick: () => signIn(p) }, `Sign in to ${name}`));
-      else if (s.state === "needs" && s.need === "computer") btns.push(h("button", { class: "small-btn fill", disabled: !ready.ok, onclick: () => openKit(it.id, p) }, "Post it yourself"));
+      else if (s.state === "needs" && (s.need === "computer" || s.need === "blocked")) btns.push(h("button", { class: "small-btn fill", disabled: !ready.ok, onclick: () => openKit(it.id, p) }, "Post it yourself"));
       else btns.push(h("button", { class: "small-btn", disabled: !ready.ok, onclick: () => postOne(p) }, s.state === "off" ? "Post" : "Try again"));
     }
     if (!sold && ["error", "needs", "review"].includes(s.state) && !s.url) btns.push(h("button", { class: "txt-btn", title: `Stop asking about ${name} for this item`, onclick: () => run(() => api("POST", `/api/closet/items/${it.id}/platform/${p}`, { state: "off" })) }, "Skip"));
@@ -1378,7 +1417,7 @@ function gateMarket(p) {
     p === "vinted" ? h("p", { class: "gate-p sm" }, "You still post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read your listings' views and likes.") : null,
     h("p", { class: "gate-p sm" }, `If ${name} asks, tick “Remember me”. Your password goes only to ${name}.`)];
   if (!S.info?.windows) kids.push(h("p", { class: "gate-p warn" }, "The window opens on the computer the Closet runs on, so sign in from there."));
-  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Sign in to ${name} in the window that opened on your computer. It closes by itself once you're in.`))
+  kids.push(working ? h("div", { class: "siwc-wait" }, h("span", { class: "spin" }), h("span", { style: "flex:1" }, `Sign in to ${name} in the window that opened on your computer, then close that window.`))
     : h("button", { class: "siwc plat", style: `--c:${PLATFORM[p].color}`, disabled: !S.info?.windows, onclick: () => run(async () => {
         gate.waiting = true; renderGate();
         try { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }
@@ -1536,7 +1575,7 @@ function renderSettings() {
       const pi = I.platforms?.[p] || {};
       const modes = (pi.modes || []).length < 2 ? null : h("div", { class: "seg-mini" }, (pi.modes || []).map((md) => h("button", { "aria-pressed": String(md === pi.mode), onclick: () => { if (md === "auto" && !confirm(`With “Posts for me”, the Closet presses Post on ${PLATFORM[p].name} for you. Marketplaces' rules discourage automated posting, and a flagged account can be limited. Turn it on?`)) return; run(() => api("POST", "/api/closet/settings", { modes: { [p]: md } })); } }, MODE_LABEL[md])));
       const si = pi.signin, working = si?.state === "working";
-      const status = working ? si.msg : si && si.state !== "signed-in" && !pi.signedIn ? si.msg : pi.signedIn ? "Signed in on this computer" : pi.signedOut ? `${PLATFORM[p].name} signed you out: sign in again` : "Not signed in yet";
+      const status = working ? si.msg : pi.refused && !pi.signedIn ? `${PLATFORM[p].name} doesn't let the Closet's window in, so you post there yourself (Post it yourself copies everything). Sales still come in from your sale e-mails.` : si && si.state !== "signed-in" && !pi.signedIn ? si.msg : pi.signedIn ? "Signed in on this computer" : pi.signedOut ? `${PLATFORM[p].name} signed you out: sign in again` : "Not signed in yet";
       return h("div", { class: "plat set" }, platMark(p),
         h("div", { class: "pm" }, h("b", null, PLATFORM[p].name), h("small", { class: "wrap" + (si && si.state !== "signed-in" && si.state !== "working" && !pi.signedIn ? " bad" : "") }, status),
           p === "vinted" ? h("small", { class: "wrap" }, "You post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read views and likes.") : null,

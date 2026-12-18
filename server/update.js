@@ -1,6 +1,7 @@
 // 👕 Closet: updates by themselves. Nothing to press, nothing to install.
 //
-// Every hour the Closet asks GitHub which version is newest (one small request). When there is a newer one it:
+// Every 20 minutes the Closet asks GitHub which version is newest (one small request). The page shows a pop-up
+// when a newer one is out, with Update now (on the Closet's computer). When there is a newer one it:
 //   1. downloads it next to the code (.update/next) and checks it: every file parses, and the new version starts
 //      and answers on a spare port with an empty data folder;
 //   2. saves a copy of your data file and your keys (backups/ in your data folder);
@@ -64,8 +65,8 @@ export function backupData(stateDir, tag, keep = 10) {
 
 export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO || "gymlukas101-blip/closet", branch = "main",
   api = process.env.CLOSET_UPDATE_API || "https://api.github.com", readCfg = () => ({}), fetchImpl = (...a) => globalThis.fetch(...a),
-  log = () => {}, idle = () => true, restart = () => {}, canRestart = !!process.env.CLOSET_LAUNCHER, enabled = process.env.CLOSET_NO_UPDATE !== "1",
-  now = () => new Date(), smokeMs = 25000, idleWaitMs = 60000, everyMs = 3600_000, firstMs = 20000 } = {}) {
+  log = () => {}, onState = () => {}, idle = () => true, restart = () => {}, canRestart = !!process.env.CLOSET_LAUNCHER, enabled = process.env.CLOSET_NO_UPDATE !== "1",
+  now = () => new Date(), smokeMs = 25000, idleWaitMs = 60000, everyMs = 20 * 60_000, firstMs = 20000 } = {}) {
   const UP = path.join(ROOT, ".update"), NEXT = path.join(UP, "next"), PREV = path.join(UP, "prev"), FILE = path.join(stateDir, "update.json");
   const isGit = fs.existsSync(path.join(ROOT, ".git")), boot = Date.now().toString(36);
   // a data folder kept inside the code folder is never part of the code: not saved as "the old code", not put back
@@ -164,7 +165,7 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
   }
   async function whenIdle() {
     if (idle()) return;
-    state = "waiting"; msg = "An update is ready. It goes in as soon as nothing is running.";
+    state = "waiting"; msg = "An update is ready. It goes in as soon as nothing is running."; onState();
     await new Promise((ok) => { waiting = setInterval(() => { if (idle()) { clearInterval(waiting); waiting = null; ok(); } }, idleWaitMs); waiting.unref?.(); });
   }
 
@@ -222,14 +223,16 @@ export function createUpdater({ ROOT, stateDir, repo = process.env.CLOSET_REPO |
         fs.rmSync(NEXT, { recursive: true, force: true });
         state = e.quiet ? "off" : "error"; msg = e.quiet ? e.message : "The update didn't go in (" + String(e.message || e).slice(0, 200) + "). The Closet keeps running as it is and tries again later.";
         if (!e.quiet) log("update: " + (e.message || e));
-      } finally { working = null; }
+      } finally { working = null; onState(); }
       return info();
     })();
     return working;
   }
   function info() {
     const sha = isGit ? (mem.gitSha || mem.sha || "") : (mem.sha || "");
-    return { state, msg, boot, version: sha ? sha.slice(0, 7) : "", checkedAt: mem.checkedAt || null, updatedAt: mem.at || null, last: mem.last || null, auto: enabled && canRestart, kind: isGit ? "git" : "download" };
+    // a newer version than this one is out (and isn't one that failed here): the page offers to put it in now
+    const newer = !!(mem.latest && sha && mem.latest !== sha && !bad().includes(mem.latest));
+    return { state, msg, boot, version: sha ? sha.slice(0, 7) : "", newer, latest: newer ? mem.latest.slice(0, 7) : "", checkedAt: mem.checkedAt || null, updatedAt: mem.at || null, last: mem.last || null, auto: enabled && canRestart, kind: isGit ? "git" : "download" };
   }
   return {
     check, info,

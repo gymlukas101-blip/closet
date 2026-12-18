@@ -129,7 +129,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     s.autoRan ||= {};
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
-    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {};
+    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {}; s.refused ||= {};
     // the price each live listing shows (older data: the item's price)
     for (const it of s.items) for (const p of PLATFORMS) { const pl = it.platforms[p]; if (pl && ["live", "delist"].includes(pl.state) && pl.price === undefined) pl.price = it.price ?? null; }
     // a helper that was running when the server stopped is gone: its "posting" is a failed try now
@@ -168,7 +168,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       items: st.items, settings: st.settings, unmatched: st.unmatched, totals: totals(st.items, now().getTime()),
       info: {
         ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud, app: appInfo(),
-        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, signin: signins[p] || null }])),
+        platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, refused: !!st.refused[p], signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
         posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
         auto: { statsAt: st.autoRan.stats || null, reviewsToday: st.autoRan.reviewDay === now().toISOString().slice(0, 10) ? st.autoRan.reviews || 0 : 0 },
@@ -571,6 +571,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       const mode = st.settings.modes[p];
       if (mode === "kit") { Object.assign(s, { state: "review", need: "", msg: `Ready for you: save the photos, copy the words, post on ${PLATFORM[p].name}, then paste the listing's link here.`, at: now().toISOString() }); out.push(p); continue; }
       if (!canShowWindows()) { Object.assign(s, { state: "needs", need: "computer", msg: "Posting opens a browser on the computer the Closet runs on. Post from there, or post it yourself (copy & paste).", at: now().toISOString() }); out.push(p); continue; }
+      // a marketplace that refuses the Closet's own window (found at sign-in): you post there yourself, copy & paste
+      if (st.refused[p] && !signedIn(p)) { Object.assign(s, { state: "needs", need: "blocked", msg: `${PLATFORM[p].name} doesn't let the Closet's window in, so post it yourself: press Post it yourself and the Closet copies everything for you.`, at: now().toISOString() }); out.push(p); continue; }
       if (!signedIn(p)) { Object.assign(s, { state: "needs", need: "signin", msg: `Sign in to ${PLATFORM[p].name} first. Then press Post again.`, at: now().toISOString() }); out.push(p); continue; }
       Object.assign(s, { state: "queued", need: "", msg: "", at: now().toISOString() });
       queue.push({ itemId: it.id, platform: p, mode });
@@ -812,7 +814,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
         if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
         busy.add(b);
-        signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there: it closes by itself once you're in.`, at: now().toISOString() };
+        signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there, then close it.`, at: now().toISOString() };
         const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
         // the helper's last line says how it went: signed in, not finished, or an error (no browser yet: set it up)
         let buf = "", last = null;
@@ -822,13 +824,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           busy.delete(b);
           const at = now().toISOString(), name = PLATFORM[b].name;
           if (last?.code === "no-browser") { signins[b] = { state: "error", msg: "The posting browser is being set up first. Press Sign in again when it's ready.", at }; browser.install(); }
-          else if (last?.state === "signed-in") { signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; resumeAfterSignIn(b); }
+          else if (last?.state === "signed-in") { signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; delete st.refused[b]; resumeAfterSignIn(b); }
+          else if (last?.state === "needs" && last.code === "blocked") { signins[b] = { state: "needs", need: "blocked", msg: last.msg, at }; st.refused[b] = { at }; }
           else if (last?.state === "needs") signins[b] = { state: "needs", msg: `The ${name} sign-in didn't finish. Press Sign in and sign in before closing the window.`, at };
           else signins[b] = { state: "error", msg: `The ${name} window couldn't open${last?.msg ? ": " + String(last.msg).replace(/^The helper stopped: /, "").slice(0, 140) : "."}`, at };
           changed(); next();
         });
         changed();
-        return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there: it closes by itself once you're in.` });
+        return send(200, { ok: true, msg: `A ${PLATFORM[b].name} window opened on this computer. Sign in there, then close it.` });
       }
       if (a === "browser" && b === "setup" && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Do this on the computer the Closet runs on." });
