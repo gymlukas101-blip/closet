@@ -25,6 +25,7 @@
 // Never types a password, never solves a check, never messages anyone. A sign-in page or a security check → "needs".
 import { browserDir } from "./paths.js";
 import { pickBrowser, openWindow } from "./realbrowser.js";
+import { pageData, pickListing } from "./shopread.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,6 +157,7 @@ export async function runJob(job) {
       await ctx.close().catch(() => {});
       return say({ state: "closed", msg: "" });
     }
+    if (job.mode === "import") return await importShop(job, P, ctx, page, isListing);
     if (job.mode === "reprice") return await reprice(job, P, ctx, page, finish, () => closed);
     if (job.mode === "delist") return await delist(job, P, ctx, page, finish);
     if (job.mode === "open") {
@@ -211,6 +213,103 @@ export async function runJob(job) {
     return finish({ state: "error", msg: String(e.message || e).split("\n")[0].slice(0, 200) });
   }
 }
+// ------------------------------------------------------------------ Import: what's already for sale on your account
+// Finds your own shop (job.shop, else the profile link on the marketplace's home page, else its "my listings" page),
+// scrolls it to the end, and reads each listing you have up that the Closet doesn't know yet (job.known: their links).
+// Lines: { state: "shop", url, links: [every listing link seen] }, then { state: "found", listing } for each one read,
+// then { state: "done", read, skipped }. No window (headless), your signed-in profile, a person's pace between pages.
+// where your shop is: { url, own } (own: a page only your own listings are on, the seller pages). A shop found some
+// other way (a link you pasted, the home page's profile link) is checked listing by listing (importShop).
+async function findShop(job, P, page) {
+  // a link that is your seller page itself (one of shopPages) shows only yours
+  const path_ = (x) => { try { return new URL(x).pathname.replace(/\/$/, ""); } catch { return ""; } };
+  if (job.shop) return { url: job.shop, own: (P.shopPages || []).some((u) => path_(u) === path_(job.shop)) };
+  const base = job.base || "";
+  for (const u of P.shopPages || []) {
+    const url = base ? base + new URL(u).pathname : u;
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    const here = page.url();
+    if (!new RegExp(P.signedOut, "i").test(here) && path_(here) === path_(url)) return { url: here, own: true }; // not sent to a sign-in page
+  }
+  // the home page's own profile link: an "account / profile / my shop" link in the page's header or menu, whose
+  // address is a profile (never a link in the feed: those are other sellers)
+  await page.goto(base ? base + "/" : P.home, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+  await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+  if (!P.profileLink) return null;
+  const re = P.profileLink;
+  const url = await page.evaluate(({ re, base, home }) => {
+    const R = new RegExp(re), abs = (a) => a.href.replace(base, home);
+    const links = [...document.querySelectorAll("header a[href], nav a[href], [role=menu] a[href], [role=navigation] a[href]")].filter((a) => R.test(abs(a)));
+    const mine = links.find((a) => /profile|my shop|account|your shop|view shop|wardrobe/i.test([a.getAttribute("aria-label"), a.title, a.innerText, a.dataset?.testid].join(" "))) || links.find((a) => a.querySelector("img"));
+    return mine ? mine.href : null;
+  }, { re, base, home: P.home || "" }).catch(() => null);
+  return url ? { url, own: false } : null;
+}
+async function importShop(job, P, ctx, page, isListing) {
+  // one address per listing: "…/products/slug/edit/?x" and "…/products/slug" are the same listing
+  const listingRe = new RegExp(job.listingRe || P.listing);
+  const canon = (u) => (String(u).split(/[?#]/)[0].match(listingRe)?.[0] || "").replace(/\/$/, "");
+  const end = async (o) => { await ctx.close().catch(() => {}); return say(o); };
+  say({ state: "posting", msg: "Finding your shop…" });
+  const found = await findShop(job, P, page);
+  if (await refused(page)) return end({ state: "needs", code: "blocked", msg: `${cap(job.platform)} refuses the Closet's window, so it can't read your shop there.` });
+  if (new RegExp(P.signedOut, "i").test(page.url())) return end({ state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more.` });
+  if (!found) return end({ state: "needs", code: "shop", msg: `Couldn't find your ${cap(job.platform)} shop. Paste its link in Settings › Marketplaces.` });
+  const shop = found.url;
+  if (page.url() !== shop) await page.goto(shop, { waitUntil: "domcontentloaded", timeout: 45000 });
+  await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+  if (await refused(page)) return end({ state: "needs", code: "blocked", msg: `${cap(job.platform)} refuses the Closet's window, so it can't read your shop there.` });
+  if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false))
+    return end({ state: "needs", code: "check", msg: `${cap(job.platform)} wants a security check. Open ${cap(job.platform)} in the Closet's window (Sign in) once, then try again.` });
+  // scroll to the end: the shop loads more as you go; stop when nothing new shows three times
+  const seen = new Map(); let calm = 0;
+  for (let round = 0; round < (job.maxScrolls ?? 60) && calm < 3 && seen.size < (job.max ?? 400); round++) {
+    // a listing card marked sold: a part of it that says just "Sold" (a badge over the photo), or its label says so
+    const got = await page.evaluate(() => [...document.querySelectorAll("a[href]")].map((a) => ({ url: a.href.split(/[?#]/)[0],
+      sold: [...a.querySelectorAll("*")].some((n) => !n.children.length && /^\s*sold( out)?\s*$/i.test(n.textContent || "")) || /^\s*sold\b/i.test(a.innerText || "") || /\bsold\b/i.test(a.getAttribute("aria-label") || "") }))).catch(() => []);
+    let fresh = 0;
+    for (const g of got) { g.url = canon(g.url); if (g.url && !seen.has(g.url)) seen.set(g.url, g.sold), fresh++; }
+    calm = fresh ? 0 : calm + 1;
+    await page.mouse.wheel(0, 2400).catch(() => {}); await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
+    await sleep(job.scrollMs ?? 900);
+  }
+  const links = [...seen.keys()];
+  say({ state: "shop", url: shop, own: found.own, links, soldBadges: links.filter((u) => seen.get(u)) });
+  const known = new Set((job.known || []).map(canon).filter(Boolean));
+  // a batch at a time (the marketplace's window is free for take-downs and price changes in between); the Closet
+  // starts the next batch by itself
+  const batch = job.batch ?? 30;
+  let read = 0, skipped = 0, mine = 0, notMine = 0, more = false, landed = "";
+  page.on("response", (r) => { try { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) landed = r.url(); } catch {} }); // where a page sent us, even one that failed
+  for (const url of links) {
+    if (known.has(url) || seen.get(url)) { skipped++; continue; } // already here, or the shop marks it sold
+    if (read >= batch) { more = true; break; }
+    await sleep(job.paceMs ?? 1200 + Math.random() * 1300);
+    try {
+      const r = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
+      await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+      if (new RegExp(P.signedOut, "i").test(page.url())) return end({ state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more.` });
+      // a shop that wasn't your seller page: only a listing with an Edit button for you is yours
+      if (!found.own && !(await firstVisible(page, P.edit))) {
+        notMine++; skipped++; say({ state: "skip", url, msg: "not yours" });
+        if (!mine && notMine >= 3) return end({ state: "needs", code: "shop", msg: `That ${cap(job.platform)} shop doesn't look like yours (no Edit on its listings). Paste your own shop's link in Settings › Marketplaces.` });
+        continue;
+      }
+      mine++;
+      const d = await page.evaluate(pageData);
+      const L = pickListing(d, { readCounts, readPage: (t) => readPage(t, r?.status() || 200) });
+      L.url = url;
+      read++; say({ state: "found", listing: L });
+    } catch (e) {
+      if (new RegExp(P.signedOut, "i").test(page.url()) || new RegExp(P.signedOut, "i").test(landed)) return end({ state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more.` }); // sent to a sign-in page that answered with an error
+      say({ state: "skip", url, msg: String(e.message || e).split("\n")[0].slice(0, 120) }); skipped++;
+    }
+  }
+  // the shop is yours for sure: the seller page, or a listing in it had your Edit button
+  return end({ state: "done", read, skipped, more, own: !!found.own, shop: found.own || mine ? shop : "" });
+}
+
 // ------------------------------------------------------------------ price changes and take-downs on your own listing
 // where the edit page is: an Edit link or button on the listing, else the marketplace's edit address (selectors.json)
 async function openEdit(page, P, url) {

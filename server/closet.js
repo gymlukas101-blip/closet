@@ -62,10 +62,11 @@ import { STATE, browserDir } from "./paths.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, unmarkSold, statusFromPlatforms, listingUrlOk,
-  normalizeListingUrl, totals, serialOf, matchSale, netOf, roleOf, PHOTO_ROLES, photoNote, postingPhotos, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
+  normalizeListingUrl, totals, serialOf, fromListing, listingMatch, MATCH_SURE, matchSale, netOf, roleOf, PHOTO_ROLES, photoNote, postingPhotos, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
 import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
@@ -79,15 +80,17 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
 const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
 // what Autopilot does (Settings › Autopilot). cuts: "off" | "ask" (a one-tap question) | "auto" (cuts by itself)
-const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, vintedPrices: false, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
+const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, vintedPrices: false, importDaily: true, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
 const CUT_MAX = 20; // Autopilot never cuts more than this % at once by itself: a bigger cut is a question
 const fmt$ = (n) => "$" + (Number(n) % 1 ? Number(n).toFixed(2) : Number(n));
+// each marketplace's listing address (server/selectors.json), for Import: "https://www.depop.com/products/slug"
+const PLATFORM_LISTING = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "selectors.json"), "utf8"))).filter(([k]) => k !== "_note").map(([k, v]) => [k, v.listing]));
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
 export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), cloud = false, appInfo = () => null, log = (...a) => console.log("[closet]", ...a),
   ai = null, chatgpt = null, cutout = null, mailFactory = createClosetMail, spawnImpl = spawn, postScript = path.join(HERE, "post.mjs"),
-  fetchImpl = (...a) => globalThis.fetch(...a), autoFillWait = 8000, tickMs = 15 * 60_000, comps = null, takeDownWait = 10 * 60_000, priceWait = 20_000, paceMs = () => 30_000 + Math.random() * 30_000,
+  fetchImpl = (...a) => globalThis.fetch(...a), lookupImpl = (h, o) => dns.promises.lookup(h, o), autoFillWait = 8000, tickMs = 15 * 60_000, importGapMs = 5 * 60_000, comps = null, takeDownWait = 10 * 60_000, priceWait = 20_000, paceMs = () => 30_000 + Math.random() * 30_000,
   canShowWindows = () => !cloud && (process.platform === "win32" || process.platform === "darwin" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY), now = () => new Date() } = {}) {
   const FILE = path.join(dataDir, "closet.json"), PHOTOS = path.join(dataDir, "photos");
   const JOBS = path.join(STATE, "jobs");
@@ -129,7 +132,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     s.autoRan ||= {};
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
-    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {}; s.refused ||= {};
+    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {}; s.refused ||= {}; s.ignored ||= {}; s.settings.shops ||= {}; s.shopAuto ||= {}; s.importMore ||= {};
     // the price each live listing shows (older data: the item's price)
     for (const it of s.items) for (const p of PLATFORMS) { const pl = it.platforms[p]; if (pl && ["live", "delist"].includes(pl.state) && pl.price === undefined) pl.price = it.price ?? null; }
     // a helper that was running when the server stopped is gone: its "posting" is a failed try now
@@ -157,7 +160,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
   let backupDay = "";
   function dailyBackup() { const d = now().toISOString().slice(0, 10); if (d === backupDay || !st.items.length) return; backupDay = d; flush(); backupData(dataDir, "daily-" + d, 14); }
   // nothing under way that a restart would cut short: no post, sign-in window, fill-in or background removal
-  const idle = () => !running && !queue.length && !busy.size && !st.items.some((it) => it.ai?.state === "working" || it.review?.state === "working" || (it.photos || []).some((p) => p.cut === "working"));
+  const idle = () => !running && !queue.length && !busy.size && !photosPending && !st.items.some((it) => it.ai?.state === "working" || it.review?.state === "working" || (it.photos || []).some((p) => p.cut === "working"));
 
   // signed in on this computer: a sign-in finished once, and no job has found it signed out since (st.signedOut)
   function signedIn(p) { return !st.signedOut?.[p] && fs.existsSync(path.join(browserDir(p), "account.json")); }
@@ -170,7 +173,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud, app: appInfo(),
         platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, refused: !!st.refused[p], signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
-        posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
+        posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length, imports,
         auto: { statsAt: st.autoRan.stats || null, reviewsToday: st.autoRan.reviewDay === now().toISOString().slice(0, 10) ? st.autoRan.reviews || 0 : 0 },
       },
     };
@@ -202,7 +205,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP") return "webp";
     return null;
   }
-  async function addPhoto(iid, buf, role = "item") {
+  async function addPhoto(iid, buf, role = "item", { imported = false } = {}) {
     if (!PHOTO_ROLES.includes(role)) throw Object.assign(new Error("A photo shows the piece (item), a flaw or a tag."), { status: 400 });
     const kind = sniff(buf);
     if (!kind) throw Object.assign(new Error("That isn't a JPEG, PNG or WebP photo."), { status: 415 });
@@ -215,13 +218,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const pid = id("ph_");
     fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
     // cut: true (done), false (failed: msg says why), "working", or null (a flaw or tag photo: kept as taken)
-    it.photos.push({ id: pid, cut: role === "item" ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "" });
+    it.photos.push({ id: pid, cut: role === "item" && !imported ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "", ...(imported ? { imported: true } : {}) });
     if (role !== "item") it.photosChanged = now().toISOString(); // a new tag or flaw photo: worth filling in again
     // the cover is the piece: a tag or flaw photo is the cover only until the first photo of the piece arrives
     const cover = it.photos.find((p) => p.id === it.cover);
     if (!cover || (roleOf(cover) !== "item" && role === "item")) it.cover = pid;
     it.updated = now().toISOString();
     put(it);
+    if (imported) return pid;
     if (role === "item") cutLater(it.id, pid);
     autoFillSoon(it.id);
     return pid;
@@ -402,6 +406,15 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       for (const it of st.items) if (["listed", "sold"].includes(it.status)) { try { if (checkStats(it, true).length) out.stats++; } catch {} }
     }
     out.down = dueTakeDowns(); // also after a restart
+    // new listings you made on the marketplaces themselves come in once a day
+    out.imports = 0;
+    runImports(); // one that waited for a busy marketplace
+    for (const p of PLATFORMS) if (st.importMore[p] && !cloud && canShowWindows() && signedIn(p)) resumeImport(p); // the rest of a shop, after a restart
+    // Vinted only when you press Bring in my listings: its rules are the strictest about tools reading it
+    if (a.importDaily && !cloud && canShowWindows()) for (const p of PLATFORMS.filter((x) => x !== "vinted")) {
+      const lastAt = st.autoRan.imported?.[p];
+      if (signedIn(p) && !st.importMore[p] && (!lastAt || t - Date.parse(lastAt) >= 22 * 3600e3)) { try { importFrom(p, "daily"); out.imports++; } catch {} }
+    }
     // price cuts: a question (one tap) or, if you chose it, by itself; only after a week listed and a week since the
     // last change, never under your lowest price, never more than CUT_MAX% at once by itself
     out.cuts = 0; out.asked = 0;
@@ -530,6 +543,175 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (s.state === "delist" && !s.downAt && it.status === "sold") planTakeDown(it);
     }
   }
+  // ---------------------------------------------------------------- Import: what's already up on your accounts
+  // The helper reads your own shop on each marketplace (post.mjs importShop) and sends back every listing the Closet
+  // doesn't know yet. Each one becomes an item (its words, price and photos), or joins the item it already is (the same
+  // piece posted on another marketplace: same title words, brand, size and price). A shop listing the Closet has as
+  // live that's no longer in the shop gets its page read (sold? gone?). Runs after your first sign-in, then daily.
+  const imports = {}; // marketplace → { state: waiting|working|done|needs|error, msg, at, read, added, linked, sold }
+  const importQ = [];
+  const moreTimers = {}; // marketplace → the timer for its next batch
+  const IMPORT_BATCHES = 20; // at most this many batches in one go (a safety net: each batch reads only listings not read yet)
+  const canonListing = (p, u) => { const re = new RegExp(PLATFORM_LISTING[p]); return (String(u || "").split(/[?#]/)[0].match(re)?.[0] || "").replace(/\/$/, ""); };
+  function importFrom(p, why = "you", more = false) {
+    if (cloud || !canShowWindows()) throw Object.assign(new Error("Bringing in listings needs the Closet running on your computer."), { status: 409 });
+    if (!signedIn(p)) throw Object.assign(new Error(`Sign in to ${PLATFORM[p].name} first.`), { status: 409 });
+    if (importQ.includes(p) || imports[p]?.state === "working") return imports[p];
+    clearTimeout(moreTimers[p]); delete moreTimers[p];
+    // the run of batches: what it already read (so the next batch never reads it again), saved so a restart goes on
+    if (!more || !st.importMore[p]) st.importMore[p] = { seen: [], batches: 0, why };
+    const was = more && imports[p] ? imports[p] : null;
+    imports[p] = { state: "waiting", msg: `Waiting to read your ${PLATFORM[p].name} shop…`, at: now().toISOString(), read: was?.read || 0, added: was?.added || 0, linked: was?.linked || 0, sold: was?.sold || 0, why };
+    importQ.push(p); changed(); setTimeout(runImports, 0);
+    return imports[p];
+  }
+  function runImports() {
+    const i = importQ.findIndex((p) => !busy.has(p) && !queue.some((j) => j.platform === p)); if (i < 0) return; // take-downs and price changes go first
+    const p = importQ.splice(i, 1)[0]; busy.add(p);
+    const name = PLATFORM[p].name, im = imports[p];
+    Object.assign(im, { state: "working", msg: `Reading your ${name} shop…`, at: now().toISOString() });
+    const known = [...st.items.map((it) => it.platforms[p]?.url).filter(Boolean), ...(st.ignored[p] || []), ...(st.importMore[p]?.seen || [])];
+    fs.mkdirSync(JOBS, { recursive: true });
+    const jf = path.join(JOBS, `import-${p}-${crypto.randomBytes(4).toString("hex")}.json`);
+    fs.writeFileSync(jf, JSON.stringify({ platform: p, mode: "import", headless: true, known, shop: st.settings.shops[p] || "" }));
+    const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let buf = "", last = null;
+    child.stdout.on("data", (d) => {
+      buf += d; let k;
+      while ((k = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        last = m;
+        try { onImport(p, m); } catch (e) { log("import: " + e.message); }
+      }
+    });
+    child.stderr.on("data", () => {});
+    child.on("error", (e) => { last = { state: "error", msg: e.message }; });
+    child.on("close", () => {
+      fs.rmSync(jf, { force: true }); busy.delete(p);
+      if (!last || !["done", "needs", "error"].includes(last.state)) onImport(p, { state: "error", msg: "The helper stopped." });
+      // more of the shop to read: the next batch in a few minutes (take-downs and price changes go first in between);
+      // after a restart, tick() goes on with it
+      if (im.more && st.importMore[p]) moreTimers[p] = setTimeout(() => { delete moreTimers[p]; resumeImport(p); }, importGapMs);
+      setTimeout(() => { next(); runImports(); }, 500);
+    });
+    changed();
+  }
+  function resumeImport(p) {
+    const ch = st.importMore[p]; if (!ch || moreTimers[p] || importQ.includes(p) || imports[p]?.state === "working") return false;
+    try { importFrom(p, ch.why === "you" ? "more" : ch.why || "more", true); return true; } catch { return false; }
+  }
+  function onImport(p, m) {
+    const im = imports[p], name = PLATFORM[p].name, ch = st.importMore[p];
+    // every listing this run read or passed over: the next batch skips it
+    const u = canonListing(p, m.state === "found" ? m.listing?.url : m.state === "skip" ? m.url : "");
+    if (u && ch && !ch.seen.includes(u) && ch.seen.length < 5000) ch.seen.push(u);
+    if (m.state === "skip") return;
+    if (m.state === "posting") { im.msg = m.msg || im.msg; return changed(); }
+    if (m.state === "shop") {
+      im.total = (m.links || []).length;
+      // listings the Closet has live there that the shop no longer shows: read their pages (sold? gone?)
+      const inShop = new Set((m.links || []).map((u) => canonListing(p, u)));
+      if (inShop.size && m.own) for (const it of st.items) { // only your seller page is sure to show all of yours
+        const s = it.platforms[p];
+        if (it.status !== "sold" && s?.state === "live" && s.url && !inShop.has(canonListing(p, s.url))) checkStats(it, true);
+      }
+      im.msg = `Found ${inShop.size} listing${inShop.size === 1 ? "" : "s"} in your ${name} shop. Reading the new ones…`;
+      return changed();
+    }
+    if (m.state === "found") { addFound(p, m.listing || {}); return; }
+    if (m.state === "needs" && m.code === "signin") lostSignIn(p, m.msg);
+    // a shop it found another way and confirmed is yours (a listing had your Edit button): kept for next time. Your
+    // seller page isn't kept (it's found the sure way each time); a link you pasted yourself is never thrown away
+    if (m.state === "done" && m.shop && !m.own && !st.settings.shops[p]) { st.settings.shops[p] = m.shop; st.shopAuto[p] = true; }
+    if (m.state === "needs" && m.code === "shop" && st.shopAuto[p]) { delete st.settings.shops[p]; delete st.shopAuto[p]; } // not yours after all: found again next time
+    if (["done", "needs", "error"].includes(m.state)) {
+      if (ch && m.state === "done" && m.more) ch.batches++;
+      const more = m.state === "done" && !!m.more && !!ch && ch.batches < IMPORT_BATCHES;
+      im.more = more; m = { ...m, more };
+      if (!more) delete st.importMore[p];
+      const bits = [im.added && `${im.added} new item${im.added === 1 ? "" : "s"}`, im.linked && `${im.linked} matched to items you had`, im.sold && `${im.sold} sold or gone, left out`].filter(Boolean);
+      Object.assign(im, { state: m.state, at: now().toISOString(), msg: m.state === "done" ? (bits.length ? `${name}: ${bits.join(", ")}${m.more ? " so far. Reading the rest in a few minutes…" : "."}` : m.more ? `${name}: reading more of your shop in a few minutes…` : `${name}: everything in your shop is already here.`) : m.msg || "It didn't work. Try again." });
+      st.autoRan.imported = { ...(st.autoRan.imported || {}), [p]: now().toISOString() };
+      if (m.state === "done" && !m.more && im.added + im.linked && im.why !== "you") notify(`Brought in from ${name}`, im.msg, { tags: ["inbox_tray"] });
+      changed();
+    }
+  }
+  function addFound(p, L) {
+    const im = imports[p], name = PLATFORM[p].name, url = canonListing(p, L.url);
+    if (!url || !L.title) return;
+    if (L.sold || L.gone) { im.sold++; return changed(); }
+    if (st.items.some((it) => canonListing(p, it.platforms[p]?.url) === url)) return;
+    im.read++;
+    const at = now().toISOString(), ref = refOf(p, url);
+    // the same piece, already here (posted elsewhere, or added by hand): it joins that item
+    let best = null, score = 0;
+    for (const it of st.items) {
+      if (["sold", "archived"].includes(it.status) || it.platforms[p].url) continue;
+      const sc = listingMatch(it, L); if (sc > score) { best = it; score = sc; }
+    }
+    if (best && score >= MATCH_SURE) {
+      Object.assign(best.platforms[p], { state: "live", url, ref, at, liveAt: at, msg: "", price: Number(L.price) || best.price || null }); // the price it shows there
+      best.status = statusFromPlatforms(best);
+      logTo(best, `Found in your ${name} shop`);
+      if (!best.photos.length) fetchPhotos(best.id, L.photos);
+      if (Number.isInteger(L.likes) || Number.isInteger(L.views)) statsEntry(best, p, { likes: L.likes ?? undefined, views: L.views ?? undefined, by: "helper" }, at);
+      im.linked++; put(best); return;
+    }
+    if (st.items.length >= MAX_ITEMS) return;
+    st.seq += 1;
+    const it = fromListing(p, { ...L, url, ref }, { id: id("it_"), serial: serialOf(st.settings.prefix, st.seq, now()), at });
+    if (L.currency && !/^usd$/i.test(L.currency)) logTo(it, `Its ${name} price is in ${String(L.currency).toUpperCase()}`);
+    if (Number.isInteger(L.likes) || Number.isInteger(L.views)) statsEntry(it, p, { likes: L.likes ?? undefined, views: L.views ?? undefined, by: "helper" }, at);
+    st.items.unshift(it); im.added++; changed();
+    fetchPhotos(it.id, L.photos);
+  }
+  // the listing's own photos, downloaded one after another (kept as they are: they're what buyers see there). The ones
+  // still to come are written on the item (pendingPhotos), so a restart or an update goes on where it stopped.
+  let photoChain = Promise.resolve(), photosPending = 0;
+  const PHOTO_MAX = 15 * 1024 * 1024;
+  const publicHttps = (u) => { try { const x = new URL(u); return x.protocol === "https:" && !/^(localhost|0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[|.*\.local$|.*\.internal$)/i.test(x.hostname) && !/^\d+\.\d+\.\d+\.\d+$/.test(x.hostname); } catch { return false; } };
+  const privateIp = (a) => { a = String(a).toLowerCase().replace(/^::ffff:/, "");
+    return /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|22[4-9]\.|2[3-5]\d\.)/.test(a) || a === "::" || a === "::1" || /^f[cd]|^fe[89ab]/.test(a); };
+  // a public https address whose name leads to a public computer (never this one or one on its network)
+  const safeUrl = async (u) => { if (!publicHttps(u)) return false; try { const a = await lookupImpl(new URL(u).hostname, { all: true }); return a.length > 0 && a.every((x) => !privateIp(x.address)); } catch { return false; } };
+  async function getPhoto(u0) {
+    let u = u0, r;
+    for (let hop = 0; ; hop++) { // redirects one at a time, each checked before it's asked for
+      if (!(await safeUrl(u))) return null;
+      r = await fetchImpl(u, { redirect: "manual", headers: { "user-agent": "Mozilla/5.0 (Closet; your own listing photos)" }, signal: AbortSignal.timeout(30_000) });
+      if (r.status < 300 || r.status >= 400) break;
+      const to = r.headers?.get?.("location"); if (!to || hop >= 4) return null;
+      u = new URL(to, u).href;
+    }
+    if (!r.ok) return null;
+    if (Number(r.headers?.get?.("content-length")) > PHOTO_MAX) return null;
+    if (!r.body?.getReader) { const b = Buffer.from(await r.arrayBuffer()); return b.length > PHOTO_MAX ? null : b; }
+    const rd = r.body.getReader(), parts = []; let n = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; n += value.length; if (n > PHOTO_MAX) { rd.cancel().catch(() => {}); return null; } parts.push(value); }
+    return Buffer.concat(parts);
+  }
+  function fetchPhotos(iid, urls, resume = false) {
+    const list = (urls || []).filter(publicHttps).slice(0, MAX_PHOTOS);
+    const it0 = find(iid); if (!it0 || !list.length) return photoChain;
+    if (!resume) { it0.pendingPhotos = [...new Set([...(it0.pendingPhotos || []), ...list])]; save(); }
+    for (const u of list) {
+      photosPending++;
+      photoChain = photoChain.then(async () => {
+        try {
+          if (!find(iid)) return;
+          const b = await getPhoto(u);
+          if (b && find(iid)) await addPhoto(iid, b, "item", { imported: true });
+        } catch (e) { log("import photo: " + String(e.message || e).slice(0, 120)); }
+        finally {
+          photosPending--;
+          const it = find(iid); if (it?.pendingPhotos) { it.pendingPhotos = it.pendingPhotos.filter((x) => x !== u); if (!it.pendingPhotos.length) delete it.pendingPhotos; save(); }
+        }
+      });
+    }
+    return photoChain;
+  }
+
   // what similar pieces sold for on Grailed (server/comps.js); saved on the item, shown in Insights
   const looking = new Set();
   async function lookComps(iid) {
@@ -628,7 +810,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (job.mode === "stats") onStats(job, { state: last && FINAL.includes(last.state) ? "closed" : "error", msg: "The helper stopped." });
       else if (EDITS.includes(job.mode) && (!last || !FINAL.includes(last.state))) onEdit(job, { state: "error", msg: "The helper stopped." });
       else if (job.mode !== "open" && (!last || !FINAL.includes(last.state))) onStep(job, { state: "error", msg: "The helper stopped." });
-      busy.delete(job.platform);
+      busy.delete(job.platform); setTimeout(runImports, 0); // an import that waited for this marketplace goes now
       if (released) setTimeout(next, 500); else release();
     });
   }
@@ -787,10 +969,17 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           st.settings.modes[p] = m;
         }
         if (body.autoFill !== undefined) st.settings.autoFill = !!body.autoFill;
+        // your shop's own address, when the Closet can't find it by itself (Import)
+        if (body.shops && typeof body.shops === "object") for (const [p, u] of Object.entries(body.shops)) {
+          if (!PLATFORMS.includes(p)) continue;
+          const v = normalizeListingUrl(u);
+          if (v && !listingUrlOk(p, v)) return send(400, { ok: false, error: `That isn't a ${PLATFORM[p].name} address.` });
+          st.settings.shops[p] = v; delete st.shopAuto[p];
+        }
         if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
         if (body.auto && typeof body.auto === "object") {
           const a = { ...st.settings.auto }, b2 = body.auto;
-          for (const k of ["stats", "review", "prices", "vintedPrices", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          for (const k of ["stats", "review", "prices", "vintedPrices", "importDaily", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
           if (b2.cuts !== undefined) { if (!["off", "ask", "auto"].includes(b2.cuts)) return send(400, { ok: false, error: "Price cuts: off, ask or auto." }); a.cuts = b2.cuts; }
           if (b2.cutsPerDay !== undefined) { const n = Number(b2.cutsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Cuts a day: 0 to 10." }); a.cutsPerDay = n; }
           if (b2.reviewsPerDay !== undefined) { const n = Number(b2.reviewsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Reviews a day: 0 to 10." }); a.reviewsPerDay = n; }
@@ -810,9 +999,16 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (!st.settings.auto.notify) return send(409, { ok: false, error: "Type a topic first." });
         return (await notify("Closet test", "Messages from your Closet will show up here.", { tags: ["wave"] })) ? send(200, { ok: true }) : send(502, { ok: false, error: "Couldn't reach the message service. Check the topic and the internet connection." });
       }
+      // bring in what's already up on your accounts (all signed-in marketplaces, or the ones named)
+      if (a === "import" && !b && req.method === "POST") {
+        const want = Array.isArray(body.platforms) ? body.platforms.filter((p) => PLATFORMS.includes(p)) : PLATFORMS.filter((p) => signedIn(p));
+        if (!want.length) return send(409, { ok: false, error: "Sign in to Depop, Grailed or Vinted first (Settings › Marketplaces)." });
+        for (const p of want) importFrom(p, "you");
+        return send(200, { ok: true, imports });
+      }
       if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
-        if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
+        if (busy.has(b)) return send(409, { ok: false, error: imports[b]?.state === "working" ? `The Closet is reading your ${PLATFORM[b].name} shop right now. Try again in a few minutes.` : `A ${PLATFORM[b].name} window is already open. Close it first.` });
         busy.add(b);
         signins[b] = { state: "working", msg: `A ${PLATFORM[b].name} window is open on this computer. Sign in there, then close it.`, at: now().toISOString() };
         const child = spawnImpl(process.execPath, [postScript, "--signin", b], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
@@ -821,10 +1017,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(l); if (m && m.state) last = m; } catch {} } });
         child.on("error", (e) => { last = { state: "error", msg: e.message }; });
         child.on("close", () => {
-          busy.delete(b);
+          busy.delete(b); setTimeout(runImports, 0);
           const at = now().toISOString(), name = PLATFORM[b].name;
           if (last?.code === "no-browser") { signins[b] = { state: "error", msg: "The posting browser is being set up first. Press Sign in again when it's ready.", at }; browser.install(); }
-          else if (last?.state === "signed-in") { signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; delete st.refused[b]; resumeAfterSignIn(b); }
+          else if (last?.state === "signed-in") {
+            signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; delete st.refused[b]; resumeAfterSignIn(b);
+            // the first sign-in: what's already in that shop comes in by itself (Vinted: only when you press the button)
+            if (st.settings.auto.importDaily && b !== "vinted" && !st.autoRan.imported?.[b]) setTimeout(() => { try { importFrom(b, "signin"); } catch {} }, 1500);
+          }
           else if (last?.state === "needs" && last.code === "blocked") { signins[b] = { state: "needs", need: "blocked", msg: last.msg, at }; st.refused[b] = { at }; }
           else if (last?.state === "needs") signins[b] = { state: "needs", msg: `The ${name} sign-in didn't finish. Press Sign in and sign in before closing the window.`, at };
           else signins[b] = { state: "error", msg: `The ${name} window couldn't open${last?.msg ? ": " + String(last.msg).replace(/^The helper stopped: /, "").slice(0, 140) : "."}`, at };
@@ -857,6 +1057,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         return send(200, { ok: true, item: put(r.item) });
       }
       if (!c && req.method === "DELETE") {
+        for (const p of PLATFORMS) { const u = canonListing(p, it.platforms[p]?.url); if (u) st.ignored[p] = [...new Set([...(st.ignored[p] || []), u])].slice(-2000); }
         for (const p of it.photos) for (const k of [".jpg", "-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(p.id, k), { force: true });
         st.items = st.items.filter((x) => x !== it); changed();
         return send(200, { ok: true });
@@ -947,9 +1148,9 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   return {
     handle, view, flush, push, idle, dailyBackup, // push: send the state again (a sign-in or key changed what the AI can do)
-    start() { mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => { dailyBackup(); tick().catch(() => {}); }, tickMs); dailyBackup(); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
+    start() { for (const it of st.items) if (it.pendingPhotos?.length) fetchPhotos(it.id, it.pendingPhotos, true); mail.start(); clearInterval(tickTimer); clearTimeout(firstTick); tickTimer = setInterval(() => { dailyBackup(); tick().catch(() => {}); }, tickMs); dailyBackup(); firstTick = setTimeout(() => tick().catch(() => {}), 60_000); },
     checkMail() { return mail.check().catch(() => {}); },
-    stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); clearTimeout(downTimer); for (const t of [...fillTimers.values(), ...priceTimers.values()]) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
+    stop() { mail.stop(); clearInterval(tickTimer); clearTimeout(firstTick); clearTimeout(downTimer); for (const t of [...fillTimers.values(), ...priceTimers.values(), ...Object.values(moreTimers)]) clearTimeout(t); flush(); for (const r of sse) try { r.end(); } catch {} },
     _test: { st: () => st, fill, review, onSale, publish, onStep, onStats, netOf, tick, notify, syncPrices, dueTakeDowns, lookComps },
   };
 }
