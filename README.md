@@ -139,6 +139,33 @@ sites. A field the Closet can't find is listed as "fill this yourself", never gu
 
 The full research, with sources: [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## Already selling? Your listings come in by themselves
+
+Sign in to Depop, Grailed or Vinted (Settings › Marketplaces) and the Closet reads your own shop there, in the
+background, with no window: everything you have up comes in as an item with its title, description, price, brand,
+size, condition, photos and likes, already marked live on that marketplace. A piece you have on two marketplaces
+becomes one item (same title words, brand, size and a close price), and a piece you'd already added here by hand
+joins its listing instead of doubling. Sold listings are left out.
+
+- It runs after your first sign-in, then once a day (Autopilot › **Bring in new listings**), so a listing you post
+  on the marketplace's own app shows up here too. **Settings › Marketplaces › Bring in my listings** runs it now.
+- A live listing that's no longer in your shop gets its page read, so a sale there is noticed.
+- Photos are kept exactly as they are on the marketplace (no background removal).
+- An item you delete here after it came in isn't brought back.
+- If it can't find your shop, it asks for the link (paste it under that marketplace).
+
+Not checked against the live sites from here: it reads the same page data search engines get (schema.org, Open
+Graph) and each site's own page data, found by open-source tools that read these sites. A field it can't find stays
+empty. Depop's and Grailed's terms ban automated access, and Depop's US terms from January 2027 reportedly add AI
+agents; the Closet reads only your own shop, slowly, but that's your call (switch Bring in new listings off).
+
+## Sounds
+
+Soft clicks and chimes, in the spirit of Apple's: a click on a press, a tick on tabs and pickers, a two-part click on
+switches, a breath of air when a sheet opens, a small chime when something's saved, a brighter one on a sale. They're
+made by the browser itself (no sound files), quiet, under a second, and never the only sign of anything. On iPhone
+the ring/silent switch mutes them. **Settings › You › Sounds** turns them off (each phone or computer on its own).
+
 ## Photos: the piece, wear and tags
 
 Add as many photos as you like (up to 12). Under each item, **+** asks what the photos show:

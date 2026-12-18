@@ -223,6 +223,7 @@ const fakeAI = { ready: () => true, fill: async (photos, hint) => { aiCalls.push
   review: async (photos, brief) => { aiCalls.push({ review: true, photos, brief }); await sleep(30); if (aiMode === "fail") throw new Error("boom"); return { review: REVIEW, usage: {}, provider: "claude" }; } };
 let mailOnSale = null, mailChecks = 0;
 const fakeMail = (o) => { mailOnSale = o.onSale; return { start() {}, stop() {}, check: async () => { mailChecks++; o.onStatus({ state: "on", msg: "" }); return { ok: true, found: 0 }; } }; };
+const importSays = {}; // marketplace → the lines the stand-in helper prints for an import
 const editSays = {}; // "reprice:depop" → what the stand-in helper answers once (default: it worked)
 const compsCalls = []; let compsFail = false;
 const COMPS = [{ title: "Champion RW hoodie", price: 40, size: "L", url: "https://www.grailed.com/listings/1" }, { title: "Champion hoodie 90s", price: 45, size: "M", url: null }, { title: "Champion reverse weave", price: 52, size: "L", url: null }];
@@ -238,6 +239,7 @@ const fakeSpawn = (cmd, args) => {
     if (args[1] === "--signin") { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); return; }
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     jobsSeen.push(job);
+    if (job.mode === "import") { for (const l of importSays[job.platform] || [{ state: "shop", url: "", links: [] }, { state: "done", read: 0, skipped: 0 }]) child.stdout.emit("data", JSON.stringify(typeof l === "function" ? l(job) : l) + "\n"); child.emit("close", 0); return; }
     if (job.mode === "stats") { child.stdout.emit("data", JSON.stringify({ state: "stats", views: 120, likes: 7, ...(statsPage ? { page: statsPage } : {}) }) + "\n" + JSON.stringify({ state: "closed", msg: "" }) + "\n"); child.emit("close", 0); return; }
     if (job.mode === "reprice" || job.mode === "delist") {
       const said = editSays[`${job.mode}:${job.platform}`] || (job.mode === "reprice" ? { state: "repriced", price: job.price } : { state: "removed", msg: "" });
@@ -702,7 +704,7 @@ closet.stop(); srv.close();
   const T = pilot._test;
 
   let s = (await pcall("GET", "/api/closet")).j;
-  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":"","prices":true,"vintedPrices":false,"cuts":"ask","cutsPerDay":3,"takeDown":true,"comps":true}', `Autopilot starts on: daily reads, 2 AI looks a day, prices follow, cuts asked, sold items come down, sold prices looked up (${JSON.stringify(s.settings.auto)})`);
+  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":"","prices":true,"vintedPrices":false,"importDaily":true,"cuts":"ask","cutsPerDay":3,"takeDown":true,"comps":true}', `Autopilot starts on: daily reads, 2 AI looks a day, prices follow, cuts asked, sold items come down, sold prices looked up (${JSON.stringify(s.settings.auto)})`);
   ok((await pcall("POST", "/api/closet/settings", { auto: { cuts: "always" } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { cutsPerDay: 20 } })).status === 400, "price cuts: off, ask or auto; 0-10 a day");
   ok((await pcall("POST", "/api/closet/notify/test", {})).status === 409, "a test message needs a topic first");
   ok((await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 11 } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 1.5 } })).status === 400, "reviews a day: 0 to 10, whole");
@@ -943,6 +945,101 @@ closet.stop(); srv.close();
 }
 
 
+// ------------------------------------------------------------------ Import: what's already up on your accounts
+{
+  const { guessCategory, guessCondition, listingMatch, fromListing, MATCH_SURE } = await import("../web/logic.js");
+  const { pickListing } = await import("../server/shopread.js");
+  const { readCounts, readPage } = await import("../server/post.mjs");
+  ok(guessCategory("Vintage Carhartt detroit jacket", "great with sneakers") === "outerwear" && guessCategory("Nike Dunk Low Panda") === "footwear" && guessCategory("Levi's 501 jeans") === "bottoms"
+    && guessCategory("Stussy tee") === "tops" && guessCategory("Mystery lot") === "other", "the kind of piece is read from the title first");
+  ok(guessCondition("https://schema.org/NewCondition") === "new_without_tags" && guessCondition("New with tags") === "new_with_tags" && guessCondition("Very good") === "like_new" && guessCondition("Fair") === "fair" && guessCondition("") === "good", "conditions from each marketplace's words");
+  const mine = { title: "Carhartt Detroit Jacket Brown", brand: "Carhartt", size: "L", price: 120 };
+  ok(listingMatch(mine, { title: "Vintage Carhartt Detroit jacket brown", brand: "Carhartt", size: "L", price: 115 }) >= MATCH_SURE, "the same piece on another marketplace is recognised");
+  ok(listingMatch(mine, { title: "Carhartt Detroit Jacket Brown", brand: "Dickies", size: "L", price: 120 }) < MATCH_SURE && listingMatch(mine, { title: "Carhartt beanie", brand: "Carhartt", size: "OS", price: 20 }) < MATCH_SURE
+    && listingMatch(mine, { title: "Carhartt Detroit Jacket Brown", brand: "Carhartt", size: "S", price: 120 }) < MATCH_SURE, "…but not another brand, another piece, or another size");
+  const it0 = fromListing("depop", { url: "https://www.depop.com/products/me-carhartt", title: "Carhartt Detroit Jacket", description: "Worn twice", price: "120.00", brand: "Carhartt", size: "L", condition: "Like new" }, { id: "it_a", serial: "CL-26-0100" });
+  ok(it0.status === "listed" && it0.platforms.depop.state === "live" && it0.platforms.depop.price === 120 && it0.price === 120 && it0.category === "outerwear" && it0.condition === "like_new" && it0.source.platform === "depop"
+    && /Brought in from your Depop shop/.test(it0.log[0].what), "a listing becomes a live item with its words and price");
+  // pages: structured data first (schema.org Product), then the app's data blob, then Open Graph
+  const ldPage = { url: "https://www.depop.com/products/me-carhartt/", jsonld: [{ "@type": "Product", name: "Carhartt Detroit Jacket", description: "Brown duck canvas", brand: { name: "Carhartt" }, image: ["https://media.depop.test/1.jpg", "https://media.depop.test/2.jpg"],
+    offers: { price: "120.00", priceCurrency: "USD", availability: "https://schema.org/InStock", itemCondition: "https://schema.org/UsedCondition" } }], meta: { "og:image": ["https://media.depop.test/1.jpg"] }, next: null, text: "Carhartt Detroit Jacket $120 12 likes  Sold" };
+  let L = pickListing(ldPage, { readCounts, readPage });
+  ok(L.title === "Carhartt Detroit Jacket" && L.price === 120 && L.brand === "Carhartt" && L.photos.length === 2 && L.likes === 12 && L.sold === false, `a Depop-style page: words, price, photos, likes, still for sale (${JSON.stringify(L)})`);
+  L = pickListing({ ...ldPage, jsonld: [{ ...ldPage.jsonld[0], offers: { ...ldPage.jsonld[0].offers, availability: "https://schema.org/SoldOut" } }] }, { readCounts, readPage });
+  ok(L.sold === true, "a page whose data says sold out is sold");
+  const vintedFlight = '["$","x",{"item":{"id":7712345,"title":"Nike tee","photos":[{"id":1,"full_size_url":"https://images1.vinted.test/a.jpg"},{"id":2,"full_size_url":"https://images1.vinted.test/b.jpg"},{"id":3,"full_size_url":"https://images1.vinted.test/c.jpg"}],"favourite_count":9,"is_closed":false,"attributes":[{"code":"size","title":"Size","value":"M"},{"code":"status","value":"Very good"}]},"similar":{"photos":[{"full_size_url":"https://images1.vinted.test/other.jpg"}]}}]';
+  L = pickListing({ url: "https://www.vinted.com/items/7712345-nike-tee", jsonld: [{ "@type": "Product", name: "Nike tee", image: "https://images1.vinted.test/a.jpg", brand: { name: "Nike" }, offers: { price: 18, priceCurrency: "USD", availability: "InStock" } }], meta: {}, next: null, flight: vintedFlight, text: "" }, { readCounts, readPage });
+  ok(L.size === "M" && L.condition === "Very good" && L.likes === 9 && L.photos.length === 3 && !L.photos.some((u) => /other/.test(u)) && L.price === 18, `a Vinted-style page: size, condition, favourites and every photo from its page data, not the similar items' (${JSON.stringify(L)})`);
+  L = pickListing({ url: "https://www.grailed.com/listings/555-x", jsonld: [], meta: { "og:title": ["Acne Studios scarf | Grailed"], "og:image": ["https://cdn.grailed.test/p.jpg"], "product:price:amount": ["95"] },
+    next: { props: { pageProps: { listing: { id: 555, title: "Acne Studios Canada scarf", description: "Pink", price: 95, designer: { name: "Acne Studios" }, size: "one size", condition: "is_gently_used", photos: [{ url: "https://cdn.grailed.test/1.jpg" }, { url: "https://cdn.grailed.test/2.jpg" }], sold: false } } } }, text: "" }, { readCounts, readPage });
+  ok(L.title === "Acne Studios Canada scarf" && L.brand === "Acne Studios" && L.size === "one size" && L.photos.length === 2 && L.price === 95, `a Grailed-style page: its own data blob (${JSON.stringify(L)})`);
+  L = pickListing({ url: "https://www.grailed.com/listings/556", jsonld: [], meta: { "og:title": ["Old hat - Grailed"], "product:price:amount": ["30"] }, next: null, text: "" }, { readCounts, readPage });
+  ok(L.title === "Old hat" && L.price === 30, "Open Graph alone: the site's name is taken off the title");
+
+  // the server: a shop read, its listings become items (or join the item they already are), photos come in
+  const PIC = JPG; const photoAsked = [];
+  const imFetch = async (url) => { photoAsked.push(url); return { ok: true, status: 200, arrayBuffer: async () => PIC.buffer.slice(PIC.byteOffset, PIC.byteOffset + PIC.length) }; };
+  const im = createCloset({ ROOT, comps: fakeComps, dataDir: path.join(TMP, "data", "import"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => true, fetchImpl: imFetch, autoFillWait: null, log: () => {} });
+  const is = http.createServer((req, res) => im.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
+  await new Promise((r) => is.listen(0, "127.0.0.1", r));
+  const IB = `http://127.0.0.1:${is.address().port}`;
+  const icall = async (method, url, body) => { const r = await fetch(IB + url, { method, headers: body !== undefined ? { "content-type": "application/json" } : {}, body: body === undefined ? undefined : JSON.stringify(body) }); let j = null; try { j = await r.json(); } catch {} return { status: r.status, j }; };
+  const iget = async () => (await icall("GET", "/api/closet")).j;
+  // one piece you already had (added by hand, never posted)
+  const had = (await icall("POST", "/api/closet/items", {})).j.item.id;
+  await icall("PATCH", `/api/closet/items/${had}`, { title: "Carhartt Detroit Jacket Brown", brand: "Carhartt", size: "L", price: 120 });
+  const dl = (n) => `https://www.depop.com/products/me-${n}`;
+  importSays.depop = [{ state: "posting", msg: "Finding your shop…" }, { state: "shop", url: "https://www.depop.com/me/", links: [dl("carhartt"), dl("tee"), dl("gone")] },
+    { state: "found", listing: { url: dl("carhartt") + "/", title: "Vintage Carhartt Detroit jacket brown", brand: "Carhartt", size: "L", price: 118, photos: ["https://media.depop.test/c1.jpg"], likes: 4 } },
+    { state: "found", listing: { url: dl("tee"), title: "Stussy 8 ball tee", brand: "Stussy", size: "M", price: 40, description: "Black", condition: "Good", photos: ["https://media.depop.test/t1.jpg", "https://media.depop.test/t2.jpg", "http://not-https.test/x.jpg"], likes: 2 } },
+    { state: "found", listing: { url: dl("old"), title: "Sold thing", price: 10, sold: true } },
+    { state: "done", read: 3, skipped: 0 }];
+  ok((await icall("POST", "/api/closet/import", {})).status === 200, "Bring in my listings: starts for every signed-in marketplace");
+  ok(await until(async () => (await iget()).info.imports?.depop?.state === "done"), "the Depop shop is read");
+  let S2 = await iget();
+  const hadNow = S2.items.find((i) => i.id === had), tee = S2.items.find((i) => i.title === "Stussy 8 ball tee");
+  ok(hadNow.platforms.depop.state === "live" && hadNow.status === "listed" && hadNow.platforms.depop.price === 118 && hadNow.log.some((l) => /Found in your Depop shop/.test(l.what)), `a listing of a piece you already had joins it (no double) (${JSON.stringify({ p: hadNow.platforms.depop, s: hadNow.status, t: hadNow.title, items: S2.items.map((i) => i.title) })})`);
+  ok(tee && tee.status === "listed" && tee.price === 40 && tee.category === "tops" && tee.platforms.depop.url === dl("tee") && tee.serial, "a new listing becomes an item with a serial number");
+  ok(!S2.items.some((i) => i.title === "Sold thing"), "sold listings are left out");
+  ok(/Depop: 1 new item, 1 matched to items you had, 1 sold or gone, left out\./.test(S2.info.imports.depop.msg), `it says what it did (${S2.info.imports.depop.msg})`);
+  ok(S2.settings.shops.depop === "https://www.depop.com/me/", "the shop's address is remembered for next time");
+  ok(await until(async () => (await iget()).items.find((i) => i.id === tee.id)?.photos.length === 2) && (await iget()).items.find((i) => i.id === had).photos.length === 1, "the listings' photos come in (https only)");
+  ok((await iget()).items.find((i) => i.id === tee.id).photos.every((p) => p.cut === null && p.imported), "…kept as they are (they're what buyers see there)");
+  ok(latestStats((await iget()).items.find((i) => i.id === tee.id), "depop")?.likes === 2, "its likes come in too");
+  ok((await iget()).items.find((i) => i.id === had).platforms.grailed.state === "off", "the other marketplaces stay as they were");
+  // again: what's known isn't read twice; the helper is told what's known
+  jobsSeen.length = 0;
+  importSays.depop = [(job) => ({ state: "shop", url: "https://www.depop.com/me/", links: [dl("carhartt"), dl("tee")], known: job.known }),
+    { state: "found", listing: { url: dl("tee"), title: "Stussy 8 ball tee", price: 40 } }, { state: "done", read: 0, skipped: 2 }];
+  const before = (await iget()).items.length;
+  await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+  ok(await until(async () => (await iget()).info.imports.depop.state === "done"), "a second read finishes");
+  const ij = jobsSeen.find((j) => j.mode === "import");
+  ok((await iget()).items.length === before && ij?.known?.includes(dl("tee")) && ij.headless === true && ij.shop === "https://www.depop.com/me/", "nothing doubles, and the helper is told the listings already here and your shop's address");
+  ok(/already here/.test((await iget()).info.imports.depop.msg), "it says everything is already here");
+  // deleted here after coming in: not brought in again
+  await icall("DELETE", `/api/closet/items/${tee.id}`);
+  jobsSeen.length = 0; importSays.depop = undefined;
+  await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+  ok(await until(async () => jobsSeen.some((j) => j.mode === "import")) && jobsSeen.find((j) => j.mode === "import").known.includes(dl("tee")), "a listing you deleted here isn't brought back");
+  // a shop that no longer shows a live listing: its page is read (sold? gone?)
+  await until(async () => (await iget()).info.imports.depop.state === "done");
+  jobsSeen.length = 0;
+  importSays.depop = [{ state: "shop", url: "https://www.depop.com/me/", links: [] }, { state: "shop", url: "https://www.depop.com/me/", links: [dl("other")] }, { state: "done", read: 0, skipped: 1 }];
+  await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+  ok(await until(async () => jobsSeen.some((j) => j.mode === "stats" && j.url === dl("carhartt") + "/")), "a live listing missing from the shop gets its page read");
+  // a shop it can't find: you're asked for its address; a bad one is refused
+  importSays.grailed = [{ state: "needs", code: "shop", msg: "Couldn't find your Grailed shop. Paste its link in Settings › Marketplaces." }];
+  await until(async () => (await iget()).info.imports.depop.state === "done");
+  await icall("POST", "/api/closet/import", { platforms: ["grailed"] });
+  ok(await until(async () => (await iget()).info.imports.grailed?.state === "needs"), "no shop found: it asks for the link");
+  ok((await icall("POST", "/api/closet/settings", { shops: { grailed: "https://evil.example/x" } })).status === 400 && (await icall("POST", "/api/closet/settings", { shops: { grailed: "grailed.com/myshop" } })).status === 200
+    && (await iget()).settings.shops.grailed === "https://grailed.com/myshop", "a shop link must be that marketplace's");
+  ok((await icall("POST", "/api/closet/import", { platforms: ["vinted"] })).status === 409, "not signed in: it says to sign in first");
+  importSays.depop = importSays.grailed = undefined;
+  await new Promise((r) => is.close(r));
+}
+
 // ------------------------------------------------------------------ keys
 {
   const cfgPath = path.join(TMP, "config.local.json");
@@ -1068,7 +1165,7 @@ closet.stop(); srv.close();
 
 // ------------------------------------------------------------------ the posting helper, against a stand-in sell page
 if (process.env.CLOSET_SKIP_BROWSER !== "1") {
-  let full = true; const shop = { price: 50, gone: false }, vshop = { price: 45 }, algoliaKey = "KEY2", algoliaAsked = [];
+  let base0 = () => ""; let full = true; const shop = { price: 50, gone: false }, vshop = { price: 45 }, algoliaKey = "KEY2", algoliaAsked = [];
   const FORM = () => `<!doctype html><title>Sell</title><form id="f" onsubmit="event.preventDefault(); location.href='/listings/4242'">
     <input type="file" id="ph" multiple style="display:none">
     <label for="t">Title</label><input id="t" name="title">
@@ -1100,6 +1197,11 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     if (req.url === "/items/88-champion-hoodie") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Vinted</title><main><h1>Champion hoodie</h1><p>$${vshop.price}.00</p><a href="/items/88/edit">Edit listing</a></main>`); }
     if (req.url === "/items/88/edit") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Edit</title><form onsubmit="event.preventDefault(); fetch('/items/88/price?p='+encodeURIComponent(document.getElementById('vp').value),{method:'POST'}).then(()=>location.href='/items/88-champion-hoodie')"><label for=vp>Price</label><input id=vp value="${vshop.price}"><button type=submit>Save</button></form>`); }
     if (req.url.startsWith("/items/88/price")) { vshop.price = Number(new URL(req.url, "http://x").searchParams.get("p")); res.writeHead(200); return res.end("ok"); }
+    // your shop (Import): two listings show, a third loads when you scroll; one is marked sold
+    if (req.url === "/my-shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Shop</title><main style="min-height:3000px"><a href="/listings/101?ref=shop"><img alt="">Champion hoodie $50</a>
+      <a href="/listings/102"><span>Sold</span> Old tee</a><div id=more></div></main><script>addEventListener("scroll", () => { if (scrollY > 400 && !document.getElementById("l103")) document.getElementById("more").innerHTML = '<a id=l103 href="/listings/103">Acne scarf</a>'; });</script>`); }
+    if (req.url === "/listings/101") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Champion hoodie | Grailed</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Champion reverse weave hoodie", description: "Grey, size L", brand: { "@type": "Brand", name: "Champion" }, image: [base0() + "/p/1.jpg", base0() + "/p/2.jpg"].map((u) => u.replace("http:", "https:")), offers: { "@type": "Offer", price: "50.00", priceCurrency: "USD", availability: "https://schema.org/InStock" } })}</script><main><h1>Champion hoodie</h1><p>$50</p><p>7 likes</p></main>`); }
+    if (req.url === "/listings/103") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<head><title>Acne scarf - Grailed</title><meta property="og:title" content="Acne Studios scarf | Grailed"><meta property="og:image" content="https://cdn.example/scarf.jpg"><meta property="product:price:amount" content="95"></head><main><h1>Acne scarf</h1></main>`); }
     if (req.url === "/shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Shop</title><main>Your shop</main>"); }
     // Grailed's sold page, as far as the Closet cares: it asks Algolia with its public search key
     if (req.url.startsWith("/grailed-sold")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Sold</title><script>fetch('/1/indexes/*/queries?x-algolia-application-id=APP1&x-algolia-api-key=${algoliaKey}',{method:'POST',body:'{}'})</script>`); }
@@ -1117,7 +1219,7 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     res.writeHead(404); res.end();
   });
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${site.address().port}`;
+  const base = `http://127.0.0.1:${site.address().port}`; base0 = () => base;
   const photo = path.join(TMP, "p.jpg"); fs.writeFileSync(photo, JPG);
   const it = applyFill(blankItem({ id: "it_x", serial: "CL-26-0009", at: AT }), FILL, AT); it.photos = [{ id: "ph_x" }];
   const runHelper = (mode, extra = {}) => new Promise((done) => {
@@ -1156,6 +1258,13 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   ok(vrp.at(-1)?.state === "repriced" && vshop.price === 38, `reprice on Vinted: Edit listing, the new price, Save, and the listing shows it (${JSON.stringify(vrp)})`);
   { const [from, to] = JSON.parse(fs.readFileSync(path.join(ROOT, "server", "selectors.json"), "utf8")).vinted.editUrl;
     ok("https://www.vinted.com/items/7712345-champion-hoodie?referrer=catalog".replace(new RegExp(from), to) === "https://www.vinted.com/items/7712345/edit", "Vinted's edit page is found from the listing link when there's no Edit button"); }
+  const imp = await runHelper("import", { shop: base + "/my-shop", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 50, scrollMs: 150 });
+  const shopLine = imp.find((m) => m.state === "shop"), found = imp.filter((m) => m.state === "found").map((m) => m.listing);
+  ok(shopLine?.links?.length === 3 && shopLine.links.every((u) => !u.includes("?")) && shopLine.soldBadges?.length === 1, `import: scrolls the shop to the end and sees every listing, one marked sold (${JSON.stringify(shopLine)})`);
+  ok(found.length === 2 && found[0].title === "Champion reverse weave hoodie" && found[0].price === 50 && found[0].brand === "Champion" && found[0].photos.length === 2 && found[0].likes === 7
+    && found[1].title === "Acne Studios scarf" && found[1].price === 95 && imp.at(-1)?.state === "done", `import: reads each listing that isn't sold (${JSON.stringify(found)})`);
+  const imp2 = await runHelper("import", { shop: base + "/my-shop", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 50, scrollMs: 150, known: [base + "/listings/101/", base + "/listings/103?x=1"] });
+  ok(imp2.filter((m) => m.state === "found").length === 0 && imp2.at(-1)?.skipped === 3, "import: listings the Closet already has aren't read again");
   const rp2 = await runHelper("reprice", { url: base + "/shop", price: 40 });
   ok(rp2.at(-1)?.state === "needs" && rp2.at(-1).code === "edit", `reprice: no Edit button: it asks you (${JSON.stringify(rp2.at(-1))})`);
   { // Grailed's sold prices: the key read from the page, kept, and found again when it changes

@@ -4,9 +4,11 @@ import { postingPhotos, PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGOR
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
 import { createAvatar, greet } from "./avatar.js";
+import { sfx, installSfx } from "./sfx.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
+installSfx(); // taps, switches and pickers sound by themselves (web/sfx.js)
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 // a phone or tablet (a finger): "Tap" and the camera; else a computer: "Click" and the file picker only
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -108,7 +110,7 @@ function hello(force = false) {
   if (!force && (location.hash || ui.sheet || document.querySelector("dialog[open]"))) return; // opened straight to an item (a scanned label): no hello over it
   try { localStorage.setItem("closet-hello", day); } catch {}
   $("#me").classList.add("away");
-  greet({ name: ownerName(), line: helloLine(), dock: $("#me") }) || $("#me").classList.remove("away");
+  if (greet({ name: ownerName(), line: helloLine(), dock: $("#me") })) sfx("hello"); else $("#me").classList.remove("away");
 }
 
 // The Closet updates itself (server/update.js). When the server comes back as a newer version, the page loads the
@@ -157,6 +159,12 @@ function announce(prev, next) {
     // the AI sign-in ended while it worked: the pop-up says so (once), and fills it in after signing in
     if (o.ai?.state === "working" && it.ai?.state === "error" && it.ai.need === "ai") needSignIn("ai", "fill this in", () => fillNow(it.id));
     if (o.review?.state === "working" && it.review?.state === "error" && it.review.need === "ai") needSignIn("ai", "look at this listing", () => askAI(it));
+  }
+  // a shop read finished: what came in
+  for (const p of PLATFORMS) {
+    const a = prev.info?.imports?.[p], b = next.info?.imports?.[p];
+    if (a && b && ["waiting", "working"].includes(a.state) && b.state === "done" && (b.added || b.linked)) toast(`Brought in ${b.added + b.linked} from ${PLATFORM[p].name}`, "ok", "↓");
+    else if (a && b && ["waiting", "working"].includes(a.state) && ["needs", "error"].includes(b.state)) toast(b.msg, "bad");
   }
   // a marketplace sign-in window closed: say how it went (the server read the helper's answer)
   for (const p of PLATFORMS) {
@@ -289,7 +297,8 @@ function firstRun() {
   return h("div", { class: "start" }, h("b", null, "Get started"),
     h("ol", null,
       h("li", null, h("span", null, h("b", null, "Sign in to ChatGPT or Claude"), h("small", null, "So it can read the tags and write each listing. Once: it stays signed in.")), h("button", { class: "small-btn fill", onclick: () => needSignIn("ai") }, "Sign in")),
-      h("li", null, h("span", null, h("b", null, "Add your first item"), h("small", null, touch ? "Tap Add item at the bottom and take or choose a photo." : "Click Add item at the bottom and choose photos of a piece.")), h("button", { class: "small-btn", onclick: () => addBtn.click() }, "Add item"))));
+      h("li", null, h("span", null, h("b", null, "Add your first item"), h("small", null, touch ? "Tap Add item at the bottom and take or choose a photo." : "Click Add item at the bottom and choose photos of a piece.")), h("button", { class: "small-btn", onclick: () => addBtn.click() }, "Add item")),
+      h("li", null, h("span", null, h("b", null, "Already selling?"), h("small", null, "Sign in to Depop, Grailed or Vinted, and what you have up there comes in by itself, photos and all.")), h("button", { class: "small-btn", onclick: () => { openSettings(); setTimeout(() => $("#marketplaces")?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }), 450); } }, "Sign in"))));
 }
 
 const cards = new Map(); // id → li
@@ -342,7 +351,7 @@ addBtn.onclick = () => {
 document.addEventListener("pointerdown", (e) => { if (!menu.hidden && !e.target.closest(".fab-wrap")) closeMenu(); });
 menu.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); addBtn.focus(); } });
 for (const opt of menu.querySelectorAll(".add-opt")) opt.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); opt.querySelector("input").click(); } });
-for (const inp of [$("#cam"), $("#lib")].filter(Boolean)) inp.addEventListener("change", () => { const f = [...inp.files]; inp.value = ""; closeMenu(); if (f.length) addItem(f); });
+for (const inp of [$("#cam"), $("#lib")].filter(Boolean)) inp.addEventListener("change", () => { const f = [...inp.files]; if (f.length && inp.id === "cam") sfx("shutter"); inp.value = ""; closeMenu(); if (f.length) addItem(f); });
 
 // a phone photo: drawn onto a canvas (the browser applies the EXIF rotation; HEIC becomes JPEG) at most 2048 px
 async function shrink(file) {
@@ -358,7 +367,7 @@ async function shrink(file) {
 // role: what the photos show (item: the piece, its background comes off; flaw or tag: kept as taken)
 async function upload(id, files, role = "item") {
   for (const f of files) {
-    try { await api("POST", `/api/closet/items/${id}/photos${role !== "item" ? "?role=" + role : ""}`, await shrink(f), "image/jpeg"); }
+    try { await api("POST", `/api/closet/items/${id}/photos${role !== "item" ? "?role=" + role : ""}`, await shrink(f), "image/jpeg"); sfx("pop"); }
     catch (e) { toast(e.message, "bad"); }
   }
 }
@@ -397,7 +406,7 @@ function go(hash, deeper = false) {
 // a "Back" button inside the sheet: one history step back if it added one, else straight to the item
 const backTo = (id) => (depth() > 1 ? history.back() : openItem(id));
 function showSheet(kind) {
-  if (sheet.hidden) { opener = document.activeElement; sheet.hidden = false; scrim.hidden = false; sheet.classList.remove("out"); scrim.classList.remove("out"); document.body.style.overflow = "hidden"; ui.closing = false; }
+  if (sheet.hidden) { sfx("open"); opener = document.activeElement; sheet.hidden = false; scrim.hidden = false; sheet.classList.remove("out"); scrim.classList.remove("out"); document.body.style.overflow = "hidden"; ui.closing = false; }
   if (ui.sheet !== kind) { body.scrollTop = 0; sheet.scrollTop = 0; } // a new view starts at its top (the scroller is shared)
   ui.sheet = kind;
   // the sheet itself takes the focus (no ring on Done every time); Tab goes on from its top
@@ -407,7 +416,7 @@ function closeSheet(fromHistory = false) {
   if (sheet.hidden || (ui.closing && !fromHistory)) return;
   // it added history steps: go back over them; the Back event (route) closes it
   if (!fromHistory && depth()) { ui.closing = true; history.go(-depth()); setTimeout(() => { if (ui.closing && !sheet.hidden) { ui.closing = false; closeSheet(true); } }, 600); return; }
-  ui.closing = true;
+  ui.closing = true; sfx("close");
   if (!fromHistory && location.hash) history.replaceState(null, "", location.pathname + location.search);
   ui.sheet = null; ui.open = null; flushPhotoRemovals(); setTimeout(freshCode, 500);
   const done = () => { sheet.hidden = true; scrim.hidden = true; body.replaceChildren(); document.body.style.overflow = ""; sheet.style.transform = ""; ui.closing = false; opener?.focus?.({ preventScroll: true }); };
@@ -861,7 +870,7 @@ function soldSheet(it) {
 async function removeItem(id) {
   const it = S.items.find((i) => i.id === id);
   if (!confirm(`Delete ${it?.serial} “${it?.title || "Untitled"}” and its photos? Listings already up stay up.`)) return;
-  await run(() => api("DELETE", `/api/closet/items/${id}`, undefined));
+  if ((await run(() => api("DELETE", `/api/closet/items/${id}`, undefined))) !== undefined) sfx("trash");
   closeSheet();
 }
 
@@ -1469,6 +1478,7 @@ function autopilotGroup() {
       a.cuts === "auto" ? h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Cuts at most"), h("select", { "aria-label": "Cuts a day", onchange: (e) => run(() => api("POST", "/api/closet/settings", { auto: { cutsPerDay: Number(e.target.value) } })) },
         ...[1, 2, 3, 5, 10].map((n) => h("option", { value: n, selected: n === (a.cutsPerDay ?? 3) }, `${n} a day`)))) : null,
       sw("Change prices on live listings too", I.windows ? "When the price changes here, the Closet changes it on Depop and Grailed in a small window. Vinted: it tells you the price to type there, unless Vinted prices too is on." : "Needs the Closet running on a computer. Here, it tells you the new price to type on each marketplace.", "prices", a.prices !== false && I.windows, !I.windows),
+      sw("Bring in new listings", I.windows ? "Listings you post on Depop, Grailed or Vinted themselves come in once a day, with their photos." : "Needs the Closet running on a computer.", "importDaily", a.importDaily !== false && I.windows, !I.windows),
       sw("Vinted prices too", I.windows ? "Changes the price on Vinted the same way. Vinted's rules ban outside tools and it can suspend accounts it catches, so this is your call." : "Needs the Closet running on a computer.", "vintedPrices", !!a.vintedPrices && a.prices !== false && I.windows, !I.windows || a.prices === false),
       sw("Take sold items down everywhere else", I.windows ? "When something sells, it comes down on Depop and Grailed by itself 10 minutes later (time to undo a mistaken sale). Vinted you take down yourself." : "Needs the Closet running on a computer.", "takeDown", a.takeDown !== false && I.windows, !I.windows)),
     h("p", { class: "group-t" }, "Messages on your phone"),
@@ -1492,6 +1502,22 @@ function phoneGroup() {
     phone.away ? null : h("p", { class: "hint" }, "Want the Closet away from home? Install the free Tailscale app on this computer and on your phone, sign in to both with the same account, then open Settings again. A second code appears here that works from anywhere."),
     h("p", { class: "hint" }, "The link holds a private key: only share it with your own devices. Lost a phone? ",
       h("button", { class: "txt-btn", style: "font-size:inherit;padding:0", onclick: () => { if (!confirm("Make a new phone link? Every phone signed in now is signed out.")) return; run(async () => { const r = await api("POST", "/api/settings/phone", { reset: true }); toast(r.msg, "ok", "✓"); loadConnect(); }); } }, "Make a new link"))];
+}
+// Import: what each marketplace's read found (a line under it), a link box when the shop couldn't be found
+function importLine(p) {
+  const im = S.info.imports?.[p]; if (!im) return null;
+  const kids = [h("small", { class: "wrap" + (["error", "needs"].includes(im.state) ? " bad" : "") }, ["waiting", "working"].includes(im.state) ? h("span", { class: "spin", style: "margin-right:6px" }) : null, im.msg)];
+  if (im.state === "needs" && /link/i.test(im.msg || "")) {
+    const box = h("input", { type: "url", placeholder: `Your ${PLATFORM[p].name} shop's link`, "aria-label": `${PLATFORM[p].name} shop link`, value: S.settings.shops?.[p] || "", style: "flex:1;min-width:0" });
+    kids.push(h("div", { style: "display:flex;gap:8px;margin-top:6px" }, box, h("button", { class: "small-btn fill", onclick: () => run(async () => { await api("POST", "/api/closet/settings", { shops: { [p]: box.value.trim() } }); await api("POST", "/api/closet/import", { platforms: [p] }); }) }, "Try again")));
+  }
+  return h("div", null, ...kids);
+}
+function importGroup() {
+  const I = S.info || {}, any = PLATFORMS.some((p) => I.platforms?.[p]?.signedIn), busyNow = PLATFORMS.some((p) => ["waiting", "working"].includes(I.imports?.[p]?.state));
+  return [h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell", style: "padding-top:10px;padding-bottom:10px" },
+    h("span", { style: "flex:1" }, "Already selling there?", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, any ? "Brings in everything you have up on the marketplaces you're signed in to: words, price, photos and likes. New ones come in by themselves once a day." : "Sign in to a marketplace above first.")),
+    h("button", { class: "small-btn fill", disabled: !any || !I.windows || busyNow, onclick: () => run(async () => { await api("POST", "/api/closet/import", {}); toast("Reading your shops…", "ok", "↓"); }) }, busyNow ? "Reading…" : "Bring in my listings")))];
 }
 function renderSettings() {
   if (body.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't redraw under typing
@@ -1531,7 +1557,7 @@ function renderSettings() {
 
     ...autopilotGroup(),
 
-    h("p", { class: "group-t" }, "Marketplaces"),
+    h("p", { class: "group-t", id: "marketplaces" }, "Marketplaces"),
     h("div", { class: "group" }, PLATFORMS.map((p) => {
       const pi = I.platforms?.[p] || {};
       const modes = (pi.modes || []).length < 2 ? null : h("div", { class: "seg-mini" }, (pi.modes || []).map((md) => h("button", { "aria-pressed": String(md === pi.mode), onclick: () => { if (md === "auto" && !confirm(`With “Posts for me”, the Closet presses Post on ${PLATFORM[p].name} for you. Marketplaces' rules discourage automated posting, and a flagged account can be limited. Turn it on?`)) return; run(() => api("POST", "/api/closet/settings", { modes: { [p]: md } })); } }, MODE_LABEL[md])));
@@ -1539,10 +1565,12 @@ function renderSettings() {
       const status = working ? si.msg : si && si.state !== "signed-in" && !pi.signedIn ? si.msg : pi.signedIn ? "Signed in on this computer" : pi.signedOut ? `${PLATFORM[p].name} signed you out: sign in again` : "Not signed in yet";
       return h("div", { class: "plat set" }, platMark(p),
         h("div", { class: "pm" }, h("b", null, PLATFORM[p].name), h("small", { class: "wrap" + (si && si.state !== "signed-in" && si.state !== "working" && !pi.signedIn ? " bad" : "") }, status),
-          p === "vinted" ? h("small", { class: "wrap" }, "You post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet read views and likes.") : null,
+          p === "vinted" ? h("small", { class: "wrap" }, "You post on Vinted yourself (its rules ban listing apps). Signing in lets the Closet bring in your listings and read their likes.") : null,
+          importLine(p),
           !I.windows ? h("small", { class: "wrap" }, "Sign in on the computer the Closet runs on (it opens a window there).") : null),
         h("button", { class: "small-btn" + (pi.signedOut ? " fill" : ""), disabled: !I.windows || working, onclick: () => run(async () => { const r = await api("POST", `/api/closet/signin/${p}`, {}); toast(r.msg, "ok", "↗"); }) }, working ? "Waiting…" : pi.signedIn ? "Sign in again" : "Sign in"), modes);
     })),
+    ...importGroup(),
     ...(I.browser?.state === "installing" || I.browser?.state === "failed" ? [h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell", style: "padding-top:10px;padding-bottom:10px" },
       I.browser.state === "installing" ? h("span", { class: "spin" }) : dot("bad"), h("span", { style: "flex:1" }, I.browser.msg),
       I.browser.state === "failed" && I.windows ? h("button", { class: "small-btn fill", onclick: () => run(async () => { const r = await api("POST", "/api/closet/browser/setup", {}); toast(r.msg, "ok", "↓"); }) }, "Set up the posting browser") : null))] : []),
@@ -1564,7 +1592,9 @@ function renderSettings() {
     h("p", { class: "group-t" }, "You"),
     h("div", { class: "group" }, h("div", { class: "cell edit col-m" }, h("label", null, "Your name, for the hello each morning"),
       h("input", { type: "text", style: "width:14ch;text-transform:none;font-family:inherit;letter-spacing:0", value: ownerName(), maxlength: 24, "aria-label": "Your name", autocomplete: "off", onchange: (e) => { localStorage.setItem("closet-owner", e.target.value.trim()); toast("Saved", "ok", "✓"); } })),
-      h("button", { class: "cell", style: "color:var(--blue);width:100%;text-align:left", onclick: () => { closeSheet(); setTimeout(() => hello(true), 700); } }, "Play the hello")),
+      h("button", { class: "cell", style: "color:var(--blue);width:100%;text-align:left", onclick: () => { closeSheet(); setTimeout(() => hello(true), 700); } }, "Play the hello"),
+      h("div", { class: "cell" }, h("span", { style: "flex:1;padding:10px 0" }, "Sounds", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, touch ? "Soft clicks and chimes as you use the Closet. Your phone's silent switch mutes them too. This phone only." : "Soft clicks and chimes as you use the Closet. This computer only.")),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", "aria-label": "Sounds", checked: sfx.enabled(), onchange: (e) => sfx.set(e.target.checked) }), h("i")))),
     h("p", { class: "group-t" }, "Your data"),
     h("div", { class: "group" }, h("a", { class: "cell", href: "/api/closet/export.csv", download: "closet.csv", style: "color:var(--blue)" }, "Export everything as a spreadsheet")),
     ...updateRows(),
@@ -1582,6 +1612,8 @@ function toast(text, tone = "ok", icon = tone === "bad" ? "!" : "✓", action = 
   t.className = "toast" + (tone === "bad" ? " bad" : ""); t.replaceChildren(h("span", { class: "ic" }, icon), h("span", null, text),
     ...(action ? [h("button", { class: "toast-act", onclick: () => { clearTimeout(toastT); hide(); action.fn(); } }, action.label)] : [])); t.hidden = false;
   toastT = setTimeout(hide, action ? 5000 : tone === "bad" ? Math.min(9000, 4200 + text.length * 25) : 2600);
+  // its sound: a sale, a post going up, the AI's work, a problem, or a small "saved"
+  sfx(tone === "bad" ? "error" : /^Sold on /.test(text) ? "sold" : /^(Live on|Posting to|Saved: live on)/.test(text) ? "send" : icon === "✦" ? "magic" : /^(Signed in|Price is now|Back on sale|Brought in)/.test(text) ? "success" : /^Photo removed/.test(text) ? "trash" : "done");
 }
 async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, "bad"); } }
 // the address shows what's open (#item/<id>, …/kit/<marketplace>, …/sold, #settings); Back, a typed address or a

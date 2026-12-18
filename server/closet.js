@@ -65,7 +65,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PLATFORMS, PLATFORM, blankItem, applyEdit, applyFill, readyCheck, listingFor, orderedPhotos, markSold, unmarkSold, statusFromPlatforms, listingUrlOk,
-  normalizeListingUrl, totals, serialOf, matchSale, netOf, roleOf, PHOTO_ROLES, photoNote, postingPhotos, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
+  normalizeListingUrl, totals, serialOf, fromListing, listingMatch, MATCH_SURE, matchSale, netOf, roleOf, PHOTO_ROLES, photoNote, postingPhotos, CONDITION_LABEL, CATEGORY_LABEL, GENDER_LABEL, STATUS_LABEL, PSTATE_LABEL } from "../web/logic.js";
 import { statsEntry, applyReview, insights, reviewBrief } from "../web/insights.js";
 import { createBrowserSetup } from "./browser.js";
 import { createCutout } from "./cutout.js";
@@ -79,9 +79,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
 const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
 // what Autopilot does (Settings › Autopilot). cuts: "off" | "ask" (a one-tap question) | "auto" (cuts by itself)
-const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, vintedPrices: false, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
+const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, vintedPrices: false, importDaily: true, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
 const CUT_MAX = 20; // Autopilot never cuts more than this % at once by itself: a bigger cut is a question
 const fmt$ = (n) => "$" + (Number(n) % 1 ? Number(n).toFixed(2) : Number(n));
+// each marketplace's listing address (server/selectors.json), for Import: "https://www.depop.com/products/slug"
+const PLATFORM_LISTING = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "selectors.json"), "utf8"))).filter(([k]) => k !== "_note").map(([k, v]) => [k, v.listing]));
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
 const id = (p) => p + crypto.randomBytes(6).toString("hex");
 
@@ -129,7 +131,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     s.autoRan ||= {};
     s.settings.modes = { ...DEFAULT_MODES, ...s.settings.modes };
     for (const p of PLATFORMS) if (!MODES[p].includes(s.settings.modes[p])) s.settings.modes[p] = DEFAULT_MODES[p];
-    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {};
+    s.unmatched ||= []; s.seenMail ||= []; s.signedOut ||= {}; s.ignored ||= {}; s.settings.shops ||= {};
     // the price each live listing shows (older data: the item's price)
     for (const it of s.items) for (const p of PLATFORMS) { const pl = it.platforms[p]; if (pl && ["live", "delist"].includes(pl.state) && pl.price === undefined) pl.price = it.price ?? null; }
     // a helper that was running when the server stopped is gone: its "posting" is a failed try now
@@ -170,7 +172,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         ai: { ready: brain.ready(), ...(brain.info ? brain.info() : { provider: "claude", model: MODEL }) }, cutout: c, mail: mailStatus, windows: canShowWindows(), cloud, app: appInfo(),
         platforms: Object.fromEntries(PLATFORMS.map((p) => [p, { mode: st.settings.modes[p], modes: MODES[p], signedIn: signedIn(p) && !st.signedOut[p], signedOut: st.signedOut[p] || null, signin: signins[p] || null }])),
         browser: browser.info(), nextSerial: serialOf(st.settings.prefix, st.seq + 1, now()),
-        posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length,
+        posting: running ? { itemId: running.itemId, platform: running.platform } : null, queue: queue.length, imports,
         auto: { statsAt: st.autoRan.stats || null, reviewsToday: st.autoRan.reviewDay === now().toISOString().slice(0, 10) ? st.autoRan.reviews || 0 : 0 },
       },
     };
@@ -202,7 +204,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     if (buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP") return "webp";
     return null;
   }
-  async function addPhoto(iid, buf, role = "item") {
+  async function addPhoto(iid, buf, role = "item", { imported = false } = {}) {
     if (!PHOTO_ROLES.includes(role)) throw Object.assign(new Error("A photo shows the piece (item), a flaw or a tag."), { status: 400 });
     const kind = sniff(buf);
     if (!kind) throw Object.assign(new Error("That isn't a JPEG, PNG or WebP photo."), { status: 415 });
@@ -215,13 +217,14 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
     const pid = id("ph_");
     fs.writeFileSync(photoPath(pid, ".jpg"), jpg);
     // cut: true (done), false (failed: msg says why), "working", or null (a flaw or tag photo: kept as taken)
-    it.photos.push({ id: pid, cut: role === "item" ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "" });
+    it.photos.push({ id: pid, cut: role === "item" && !imported ? "working" : null, kind: jpg === buf ? kind : "jpg", role, note: "", ...(imported ? { imported: true } : {}) });
     if (role !== "item") it.photosChanged = now().toISOString(); // a new tag or flaw photo: worth filling in again
     // the cover is the piece: a tag or flaw photo is the cover only until the first photo of the piece arrives
     const cover = it.photos.find((p) => p.id === it.cover);
     if (!cover || (roleOf(cover) !== "item" && role === "item")) it.cover = pid;
     it.updated = now().toISOString();
     put(it);
+    if (imported) return pid;
     if (role === "item") cutLater(it.id, pid);
     autoFillSoon(it.id);
     return pid;
@@ -402,6 +405,12 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       for (const it of st.items) if (["listed", "sold"].includes(it.status)) { try { if (checkStats(it, true).length) out.stats++; } catch {} }
     }
     out.down = dueTakeDowns(); // also after a restart
+    // new listings you made on the marketplaces themselves come in once a day
+    out.imports = 0;
+    if (a.importDaily && !cloud && canShowWindows()) for (const p of PLATFORMS) {
+      const lastAt = st.autoRan.imported?.[p];
+      if (signedIn(p) && (!lastAt || t - Date.parse(lastAt) >= 22 * 3600e3)) { try { importFrom(p, "daily"); out.imports++; } catch {} }
+    }
     // price cuts: a question (one tap) or, if you chose it, by itself; only after a week listed and a week since the
     // last change, never under your lowest price, never more than CUT_MAX% at once by itself
     out.cuts = 0; out.asked = 0;
@@ -530,6 +539,121 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       if (s.state === "delist" && !s.downAt && it.status === "sold") planTakeDown(it);
     }
   }
+  // ---------------------------------------------------------------- Import: what's already up on your accounts
+  // The helper reads your own shop on each marketplace (post.mjs importShop) and sends back every listing the Closet
+  // doesn't know yet. Each one becomes an item (its words, price and photos), or joins the item it already is (the same
+  // piece posted on another marketplace: same title words, brand, size and price). A shop listing the Closet has as
+  // live that's no longer in the shop gets its page read (sold? gone?). Runs after your first sign-in, then daily.
+  const imports = {}; // marketplace → { state: waiting|working|done|needs|error, msg, at, read, added, linked, sold }
+  const importQ = [];
+  const canonListing = (p, u) => { const re = new RegExp(PLATFORM_LISTING[p]); return (String(u || "").split(/[?#]/)[0].match(re)?.[0] || "").replace(/\/$/, ""); };
+  function importFrom(p, why = "you") {
+    if (cloud || !canShowWindows()) throw Object.assign(new Error("Bringing in listings needs the Closet running on your computer."), { status: 409 });
+    if (!signedIn(p)) throw Object.assign(new Error(`Sign in to ${PLATFORM[p].name} first.`), { status: 409 });
+    if (importQ.includes(p) || imports[p]?.state === "working") return imports[p];
+    imports[p] = { state: "waiting", msg: `Waiting to read your ${PLATFORM[p].name} shop…`, at: now().toISOString(), read: 0, added: 0, linked: 0, sold: 0, why };
+    importQ.push(p); changed(); setTimeout(runImports, 0);
+    return imports[p];
+  }
+  function runImports() {
+    const i = importQ.findIndex((p) => !busy.has(p)); if (i < 0) return;
+    const p = importQ.splice(i, 1)[0]; busy.add(p);
+    const name = PLATFORM[p].name, im = imports[p];
+    Object.assign(im, { state: "working", msg: `Reading your ${name} shop…`, at: now().toISOString() });
+    const known = [...st.items.map((it) => it.platforms[p]?.url).filter(Boolean), ...(st.ignored[p] || [])];
+    fs.mkdirSync(JOBS, { recursive: true });
+    const jf = path.join(JOBS, `import-${p}-${crypto.randomBytes(4).toString("hex")}.json`);
+    fs.writeFileSync(jf, JSON.stringify({ platform: p, mode: "import", headless: true, known, shop: st.settings.shops[p] || "" }));
+    const child = spawnImpl(process.execPath, [postScript, jf], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let buf = "", last = null;
+    child.stdout.on("data", (d) => {
+      buf += d; let k;
+      while ((k = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        last = m;
+        try { onImport(p, m); } catch (e) { log("import: " + e.message); }
+      }
+    });
+    child.stderr.on("data", () => {});
+    child.on("error", (e) => { last = { state: "error", msg: e.message }; });
+    child.on("close", () => {
+      fs.rmSync(jf, { force: true }); busy.delete(p);
+      if (!last || !["done", "needs", "error"].includes(last.state)) onImport(p, { state: "error", msg: "The helper stopped." });
+      setTimeout(() => { runImports(); next(); }, 500);
+    });
+    changed();
+  }
+  function onImport(p, m) {
+    const im = imports[p], name = PLATFORM[p].name;
+    if (m.state === "posting") { im.msg = m.msg || im.msg; return changed(); }
+    if (m.state === "shop") {
+      if (m.url && !st.settings.shops[p]) st.settings.shops[p] = m.url;
+      im.total = (m.links || []).length;
+      // listings the Closet has live there that the shop no longer shows: read their pages (sold? gone?)
+      const inShop = new Set((m.links || []).map((u) => canonListing(p, u)));
+      if (inShop.size) for (const it of st.items) {
+        const s = it.platforms[p];
+        if (it.status !== "sold" && s?.state === "live" && s.url && !inShop.has(canonListing(p, s.url))) checkStats(it, true);
+      }
+      im.msg = `Found ${inShop.size} listing${inShop.size === 1 ? "" : "s"} in your ${name} shop. Reading the new ones…`;
+      return changed();
+    }
+    if (m.state === "found") { addFound(p, m.listing || {}); return; }
+    if (m.state === "needs" && m.code === "signin") lostSignIn(p, m.msg);
+    if (["done", "needs", "error"].includes(m.state)) {
+      const bits = [im.added && `${im.added} new item${im.added === 1 ? "" : "s"}`, im.linked && `${im.linked} matched to items you had`, im.sold && `${im.sold} sold or gone, left out`].filter(Boolean);
+      Object.assign(im, { state: m.state, at: now().toISOString(), msg: m.state === "done" ? (bits.length ? `${name}: ${bits.join(", ")}.` : `${name}: everything in your shop is already here.`) : m.msg || "It didn't work. Try again." });
+      st.autoRan.imported = { ...(st.autoRan.imported || {}), [p]: now().toISOString() };
+      if (m.state === "done" && im.added + im.linked && im.why !== "you") notify(`Brought in from ${name}`, im.msg, { tags: ["inbox_tray"] });
+      changed();
+    }
+  }
+  function addFound(p, L) {
+    const im = imports[p], name = PLATFORM[p].name, url = canonListing(p, L.url);
+    if (!url || !L.title) return;
+    if (L.sold || L.gone) { im.sold++; return changed(); }
+    if (st.items.some((it) => canonListing(p, it.platforms[p]?.url) === url)) return;
+    im.read++;
+    const at = now().toISOString(), ref = refOf(p, url);
+    // the same piece, already here (posted elsewhere, or added by hand): it joins that item
+    let best = null, score = 0;
+    for (const it of st.items) {
+      if (["sold", "archived"].includes(it.status) || it.platforms[p].url) continue;
+      const sc = listingMatch(it, L); if (sc > score) { best = it; score = sc; }
+    }
+    if (best && score >= MATCH_SURE) {
+      Object.assign(best.platforms[p], { state: "live", url: L.url, ref, at, liveAt: at, msg: "", price: Number(L.price) || best.price || null }); // the price it shows there
+      best.status = statusFromPlatforms(best);
+      logTo(best, `Found in your ${name} shop`);
+      if (!best.photos.length) fetchPhotos(best.id, L.photos);
+      if (Number.isInteger(L.likes) || Number.isInteger(L.views)) statsEntry(best, p, { likes: L.likes ?? undefined, views: L.views ?? undefined, by: "helper" }, at);
+      im.linked++; put(best); return;
+    }
+    if (st.items.length >= MAX_ITEMS) return;
+    st.seq += 1;
+    const it = fromListing(p, { ...L, ref }, { id: id("it_"), serial: serialOf(st.settings.prefix, st.seq, now()), at });
+    if (L.currency && !/^usd$/i.test(L.currency)) logTo(it, `Its ${name} price is in ${String(L.currency).toUpperCase()}`);
+    if (Number.isInteger(L.likes) || Number.isInteger(L.views)) statsEntry(it, p, { likes: L.likes ?? undefined, views: L.views ?? undefined, by: "helper" }, at);
+    st.items.unshift(it); im.added++; changed();
+    fetchPhotos(it.id, L.photos);
+  }
+  // the listing's own photos, downloaded one after another (kept as they are: they're what buyers see there)
+  let photoChain = Promise.resolve();
+  function fetchPhotos(iid, urls) {
+    for (const u of (urls || []).filter((x) => /^https:\/\//.test(x)).slice(0, MAX_PHOTOS)) photoChain = photoChain.then(async () => {
+      if (!find(iid)) return;
+      try {
+        const r = await fetchImpl(u, { headers: { "user-agent": "Mozilla/5.0 (Closet; your own listing photos)" }, signal: AbortSignal.timeout(30_000) });
+        if (!r.ok) return;
+        const b = Buffer.from(await r.arrayBuffer());
+        if (b.length > 15 * 1024 * 1024) return;
+        await addPhoto(iid, b, "item", { imported: true });
+      } catch (e) { log("import photo: " + String(e.message || e).slice(0, 120)); }
+    });
+    return photoChain;
+  }
+
   // what similar pieces sold for on Grailed (server/comps.js); saved on the item, shown in Insights
   const looking = new Set();
   async function lookComps(iid) {
@@ -785,10 +909,17 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           st.settings.modes[p] = m;
         }
         if (body.autoFill !== undefined) st.settings.autoFill = !!body.autoFill;
+        // your shop's own address, when the Closet can't find it by itself (Import)
+        if (body.shops && typeof body.shops === "object") for (const [p, u] of Object.entries(body.shops)) {
+          if (!PLATFORMS.includes(p)) continue;
+          const v = normalizeListingUrl(u);
+          if (v && !listingUrlOk(p, v)) return send(400, { ok: false, error: `That isn't a ${PLATFORM[p].name} address.` });
+          st.settings.shops[p] = v;
+        }
         if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
         if (body.auto && typeof body.auto === "object") {
           const a = { ...st.settings.auto }, b2 = body.auto;
-          for (const k of ["stats", "review", "prices", "vintedPrices", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          for (const k of ["stats", "review", "prices", "vintedPrices", "importDaily", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
           if (b2.cuts !== undefined) { if (!["off", "ask", "auto"].includes(b2.cuts)) return send(400, { ok: false, error: "Price cuts: off, ask or auto." }); a.cuts = b2.cuts; }
           if (b2.cutsPerDay !== undefined) { const n = Number(b2.cutsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Cuts a day: 0 to 10." }); a.cutsPerDay = n; }
           if (b2.reviewsPerDay !== undefined) { const n = Number(b2.reviewsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Reviews a day: 0 to 10." }); a.reviewsPerDay = n; }
@@ -808,6 +939,13 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (!st.settings.auto.notify) return send(409, { ok: false, error: "Type a topic first." });
         return (await notify("Closet test", "Messages from your Closet will show up here.", { tags: ["wave"] })) ? send(200, { ok: true }) : send(502, { ok: false, error: "Couldn't reach the message service. Check the topic and the internet connection." });
       }
+      // bring in what's already up on your accounts (all signed-in marketplaces, or the ones named)
+      if (a === "import" && !b && req.method === "POST") {
+        const want = Array.isArray(body.platforms) ? body.platforms.filter((p) => PLATFORMS.includes(p)) : PLATFORMS.filter((p) => signedIn(p));
+        if (!want.length) return send(409, { ok: false, error: "Sign in to Depop, Grailed or Vinted first (Settings › Marketplaces)." });
+        for (const p of want) importFrom(p, "you");
+        return send(200, { ok: true, imports });
+      }
       if (a === "signin" && PLATFORMS.includes(b) && req.method === "POST") {
         if (!canShowWindows()) return send(409, { ok: false, error: "Sign-in opens a browser window, so it works only where the Closet runs on your computer." });
         if (busy.has(b)) return send(409, { ok: false, error: `A ${PLATFORM[b].name} window is already open. Close it first.` });
@@ -822,7 +960,11 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
           busy.delete(b);
           const at = now().toISOString(), name = PLATFORM[b].name;
           if (last?.code === "no-browser") { signins[b] = { state: "error", msg: "The posting browser is being set up first. Press Sign in again when it's ready.", at }; browser.install(); }
-          else if (last?.state === "signed-in") { signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; resumeAfterSignIn(b); }
+          else if (last?.state === "signed-in") {
+            signins[b] = { state: "signed-in", msg: `Signed in to ${name}.`, at }; delete st.signedOut[b]; resumeAfterSignIn(b);
+            // the first sign-in: what's already in that shop comes in by itself
+            if (st.settings.auto.importDaily && !st.autoRan.imported?.[b]) setTimeout(() => { try { importFrom(b, "signin"); } catch {} }, 1500);
+          }
           else if (last?.state === "needs") signins[b] = { state: "needs", msg: `The ${name} sign-in didn't finish. Press Sign in and sign in before closing the window.`, at };
           else signins[b] = { state: "error", msg: `The ${name} window couldn't open${last?.msg ? ": " + String(last.msg).replace(/^The helper stopped: /, "").slice(0, 140) : "."}`, at };
           changed(); next();
@@ -854,6 +996,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         return send(200, { ok: true, item: put(r.item) });
       }
       if (!c && req.method === "DELETE") {
+        for (const p of PLATFORMS) { const u = canonListing(p, it.platforms[p]?.url); if (u && it.source) st.ignored[p] = [...new Set([...(st.ignored[p] || []), u])].slice(-2000); }
         for (const p of it.photos) for (const k of [".jpg", "-cut.png", "-studio.jpg"]) fs.rmSync(photoPath(p.id, k), { force: true });
         st.items = st.items.filter((x) => x !== it); changed();
         return send(200, { ok: true });
