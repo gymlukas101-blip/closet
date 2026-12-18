@@ -466,15 +466,17 @@ export const FILL_SCHEMA = {
 // A listing read from your own shop on Depop, Grailed or Vinted (server/shopread.js) becomes an item here, or is
 // linked to the item it already is (the same piece posted on another marketplace). Pure: tests cover it.
 const CAT_WORDS = [
-  ["footwear", /\b(sneakers?|trainers?|shoes?|boots?|loafers?|sandals?|slides|heels|mules|clogs|jordan \d|dunks?|yeezy|air max|air force)\b/i],
+  ["footwear", /\b(sneakers?|trainers?|shoes?|boots?|loafers?|sandals?|slides|heels|mules|clogs)\b/i],
   ["bags", /\b(bags?|backpacks?|tote|purse|handbag|duffle|crossbody|messenger|wallet)\b/i],
   ["outerwear", /\b(jackets?|coats?|parkas?|puffers?|anoraks?|windbreakers?|bombers?|blazers?|vests?|gilets?|fleece|trench|varsity)\b/i],
   ["knitwear", /\b(sweaters?|jumpers?|cardigans?|knit|knitted|pullovers?|turtlenecks?)\b/i],
-  ["dresses", /\b(dress|dresses|skirts?|gown)\b/i],
+  ["dresses", /\b(dress(?! (shirt|pants|trousers|shoes))|dresses|skirts?|gown)\b/i],
   ["activewear", /\b(leggings|sports bra|track ?suit|tracksuit|jersey|gym|running|athletic)\b/i],
   ["bottoms", /\b(jeans|denim pants|pants|trousers|shorts|joggers|sweatpants|cargos?|chinos|slacks)\b/i],
   ["accessories", /\b(hats?|caps?|beanies?|belts?|scarf|scarves|sunglasses|necklace|ring|bracelet|watch|gloves|socks|ties?|jewel(le)?ry)\b/i],
   ["tops", /\b(t-?shirts?|tees?|shirts?|tops?|hoodies?|hoody|sweatshirts?|crewnecks?|polos?|tanks?|blouses?|flannels?|long ?sleeves?|button[- ]?(up|down)s?)\b/i],
+  // shoe model names last: a "Jordan 1 hoodie" is a hoodie
+  ["footwear", /\b(jordan \d+|dunks?|yeezy|air max|air force)\b/i],
 ];
 export function guessCategory(...texts) {
   const t = texts.filter(Boolean).join(" ");
@@ -491,19 +493,26 @@ export function guessCondition(s) {
   return "good";
 }
 const words = (s) => new Set(String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 1 && !/^(the|and|with|for|size|sz|mens?|womens?|vintage|new)$/.test(w)));
-// how sure it is that a listing is this item (0 to 1): same words in the title, same brand, a close price, same size
+// how sure it is that a listing is this item (0 to 1). Its serial in the listing ("Ref CL-26-0007") is sure. Otherwise
+// the title words must mostly be the same ones (shared words over all words, so a short title isn't "in" every longer
+// one), and another brand or another size is never the same piece; a missing brand, size or price counts a little
+// against it. A wrong link is worse than a second item: a price change or a take-down would go to the wrong listing.
 export function listingMatch(item, L) {
+  const ref = String(item.serial || "").trim();
+  if (ref && new RegExp(`(^|[^A-Za-z0-9-])${ref.replace(/[-]/g, "\\-")}($|[^A-Za-z0-9-])`, "i").test(`${L.title || ""} ${L.description || ""}`)) return 1;
   const a = words(item.title), b = words(L.title);
   if (!a.size || !b.size) return 0;
   let common = 0; for (const w of a) if (b.has(w)) common++;
-  let s = common / Math.min(a.size, b.size) * 0.7;
+  let s = common / (a.size + b.size - common) * 0.7;
   const brand = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (item.brand && L.brand) s += brand(item.brand) === brand(L.brand) ? 0.15 : -0.3;
+  if (item.brand && L.brand) { if (brand(item.brand) !== brand(L.brand)) return 0; s += 0.15; }
+  else s -= 0.05;
   // another size is another piece ("L", "Large" and "Men's L" are the same size)
   const sz = (x) => String(x || "").toLowerCase().replace(/\b(mens?|womens?|men's|women's|us|uk|eu|size|sz)\b/g, "").replace(/x-?large/g, "xl").replace(/large/g, "l").replace(/medium/g, "m").replace(/x-?small/g, "xs").replace(/small/g, "s").replace(/[^a-z0-9.]/g, "");
-  if (item.size && L.size && sz(item.size) && sz(L.size)) s += sz(item.size) === sz(L.size) ? 0.1 : -0.4;
+  if (sz(item.size) && sz(L.size)) { if (sz(item.size) !== sz(L.size)) return 0; s += 0.1; }
+  else s -= 0.05;
   const p1 = Number(item.price), p2 = Number(L.price);
-  if (p1 > 0 && p2 > 0) s += Math.abs(p1 - p2) / Math.max(p1, p2) <= 0.25 ? 0.05 : -0.1;
+  if (p1 > 0 && p2 > 0) s += Math.abs(p1 - p2) / Math.max(p1, p2) <= 0.25 ? 0.05 : -0.15;
   return Math.max(0, Math.min(1, s));
 }
 export const MATCH_SURE = 0.72;

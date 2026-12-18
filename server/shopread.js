@@ -35,7 +35,14 @@ export function pageData() {
 const first = (...v) => v.find((x) => x != null && String(x).trim() !== "");
 const asArr = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
 const imgUrl = (v) => (typeof v === "string" ? v : v?.url || v?.contentUrl || v?.src || v?.full_size_url || v?.url_full || null);
-const money = (v) => { const n = Number(String(v ?? "").replace(/[^0-9.]/g, "")); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null; };
+// "$1,250.00", "45", "45,00 €", "1.250,50 €", "1.250 €" → 1250, 45, 45, 1250.5, 1250 (a comma before the last two digits is a decimal comma)
+const money = (v) => {
+  let t = String(v ?? "").replace(/[^0-9.,]/g, "");
+  if (/,\d{1,2}$/.test(t)) t = t.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); // "1.250 €": a dot between thousands
+  else t = t.replace(/,/g, "");
+  const n = Number(t); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+};
 const isType = (o, t) => asArr(o?.["@type"]).some((x) => String(x).toLowerCase() === t);
 
 // walk a data blob for the object that is the listing: it has a price and a title (or description), and pictures

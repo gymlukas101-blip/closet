@@ -25,13 +25,13 @@ function audio() {
   // nothing under ~110 Hz: phone and laptop speakers can't play it, they only buzz
   const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 110; hp.Q.value = 0.7;
   out.connect(hp).connect(lim).connect(ctx.destination);
-  noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.5), ctx.sampleRate);
+  noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 1.5), ctx.sampleRate);
   const d = noiseBuf.getChannelData(0); let seed = 7;
   for (let i = 0; i < d.length; i++) { seed = (seed * 16807) % 2147483647; d[i] = (seed / 2147483647) * 2 - 1; }
   return ctx;
 }
 // browsers start sound only after a tap or a key: the first one wakes it (and again after the page was in the background)
-function unlock() { const c = audio(); if (c && c.state !== "running") c.resume().catch(() => {}); }
+function unlock() { if (!sfxEnabled()) return; let c; try { c = audio(); } catch { return; } if (c && c.state !== "running") c.resume().catch(() => {}); }
 
 // ---- building blocks
 function env(g, t, peak, attack, decay) {
@@ -62,7 +62,9 @@ function noise(t, { dur = 0.03, peak = 0.2, attack = 0.001, type = "bandpass", f
   f *= jit; to *= jit;
   fl.type = type; fl.Q.value = q; fl.frequency.setValueAtTime(f, t); if (to !== f) fl.frequency.exponentialRampToValueAtTime(to, t + dur);
   env(g, t, peak, attack, Math.max(0.005, dur - attack));
-  s.connect(fl).connect(g).connect(bus); s.start(t, Math.random() * 0.3); s.stop(t + dur + 0.05);
+  s.connect(fl).connect(g).connect(bus);
+  const span = (dur + 0.05) * rate, room = Math.max(0, noiseBuf.duration - span); // the whole sound fits in the noise
+  s.start(t, Math.random() * Math.min(0.3, room)); s.stop(t + dur + 0.05);
 }
 
 // ---- the sounds (each a few tens of milliseconds; the chimes under a second)
@@ -103,9 +105,15 @@ export const SFX_NAMES = Object.keys(SOUNDS);
 // each sound's level, matched by measuring: presses about -28 dBFS at the peak, chimes about -20, a sale about -17
 const LEVEL = { tap: 3.8, tick: 4.6, on: 1.4, off: 0.85, open: 2.2, close: 2.6, done: 1.6, success: 0.55, error: 0.6, trash: 0.6, shutter: 1.4, pop: 1.1, send: 0.8, sold: 0.65, magic: 0.8, hello: 0.8 };
 
+// a sound for something the page did by itself (not a press): only once sound is on in this tab, and only in the
+// tab you're looking at
+export function sfxQuiet(name) {
+  if (!ctx || ctx.state !== "running" || document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  return sfx(name);
+}
 export function sfx(name) {
   if (!SOUNDS[name] || !sfxEnabled()) return false;
-  const c = audio(); if (!c) return false;
+  let c; try { c = audio(); } catch { return false; } if (!c) return false; // never in the way of what the page does
   if (c.state !== "running") { c.resume().catch(() => {}); if (c.state !== "running") return false; }
   const now = performance.now();
   if (now - (last.get(name) || 0) < 45) return false; // a double fire plays once
@@ -133,7 +141,7 @@ export function installSfx() {
   }, { capture: true, passive: true });
   // the keyboard: Enter or Space on a button sounds the same as a press
   addEventListener("click", (e) => {
-    if (e.detail !== 0) return;
+    if (e.detail !== 0 || !e.isTrusted) return; // a click the page made itself (el.click()) already sounded on the press
     const el = e.target.closest?.("button, a[href], [role=button], [role=tab]");
     if (el && !el.matches(quietPress)) sfx(el.matches(tickPress) ? "tick" : "tap");
   }, { capture: true });

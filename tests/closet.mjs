@@ -236,7 +236,7 @@ const fakeSpawn = (cmd, args) => {
   const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   setTimeout(() => {
     if (args[1] === "install") { child.stdout.emit("data", "Downloading Chromium |■■■■■     | 50% of 150 MiB\n"); child.emit("close", installCode); return; } // server/browser.js
-    if (args[1] === "--signin") { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); return; }
+    if (args[1] === "--signin") { const fin = () => { if (signinSays) child.stdout.emit("data", "Closet: sign in\n" + JSON.stringify(signinSays) + "\n"); child.emit("close", 0); }; if (signinHold) signinHold.then(fin); else fin(); return; }
     const job = JSON.parse(fs.readFileSync(args[1], "utf8"));
     jobsSeen.push(job);
     if (job.mode === "import") { for (const l of importSays[job.platform] || [{ state: "shop", url: "", links: [] }, { state: "done", read: 0, skipped: 0 }]) child.stdout.emit("data", JSON.stringify(typeof l === "function" ? l(job) : l) + "\n"); child.emit("close", 0); return; }
@@ -255,7 +255,7 @@ const fakeSpawn = (cmd, args) => {
   return child;
 };
 const hold = new Set(), held = []; // marketplaces whose stand-in window stays open until the test closes it
-const noBrowser = new Set(), jobsSeen = []; let installCode = 0, signinSays = null; // the posting browser isn't there yet; what a sign-in window answers
+const noBrowser = new Set(), jobsSeen = []; let installCode = 0, signinSays = null, signinHold = null; // the posting browser isn't there yet; what a sign-in window answers
 function awaitless() { return { EventEmitter: class { constructor() { this.l = {}; } on(e, f) { (this.l[e] ||= []).push(f); return this; } emit(e, ...a) { for (const f of this.l[e] || []) f(...a); } } }; }
 
 const dataDir = path.join(TMP, "data", "closet");
@@ -957,6 +957,11 @@ closet.stop(); srv.close();
   ok(listingMatch(mine, { title: "Vintage Carhartt Detroit jacket brown", brand: "Carhartt", size: "L", price: 115 }) >= MATCH_SURE, "the same piece on another marketplace is recognised");
   ok(listingMatch(mine, { title: "Carhartt Detroit Jacket Brown", brand: "Dickies", size: "L", price: 120 }) < MATCH_SURE && listingMatch(mine, { title: "Carhartt beanie", brand: "Carhartt", size: "OS", price: 20 }) < MATCH_SURE
     && listingMatch(mine, { title: "Carhartt Detroit Jacket Brown", brand: "Carhartt", size: "S", price: 120 }) < MATCH_SURE, "…but not another brand, another piece, or another size");
+  ok(listingMatch({ title: "Nike hoodie", brand: "Nike", price: 40 }, { title: "Nike tech fleece hoodie black", brand: "Nike", price: 60 }) < MATCH_SURE
+    && listingMatch({ title: "Carhartt jacket" }, { title: "Carhartt Detroit jacket brown" }) < MATCH_SURE, "a short title isn't “in” every longer one (near misses stay apart)");
+  ok(listingMatch({ title: "Blue tee", serial: "CL-26-0007" }, { title: "Vintage band shirt", description: "Soft. Ref CL-26-0007" }) === 1
+    && listingMatch({ title: "Blue tee", serial: "CL-26-0007" }, { title: "Shirt", description: "Ref CL-26-00071" }) === 0, "the item's serial in the listing is a sure match (and only that serial)");
+  ok(guessCategory("Ralph Lauren dress shirt") === "tops" && guessCategory("Jordan 1 hoodie") === "tops" && guessCategory("Jordan 1 Chicago") === "footwear", "a dress shirt is a top, a Jordan hoodie is a hoodie");
   const it0 = fromListing("depop", { url: "https://www.depop.com/products/me-carhartt", title: "Carhartt Detroit Jacket", description: "Worn twice", price: "120.00", brand: "Carhartt", size: "L", condition: "Like new" }, { id: "it_a", serial: "CL-26-0100" });
   ok(it0.status === "listed" && it0.platforms.depop.state === "live" && it0.platforms.depop.price === 120 && it0.price === 120 && it0.category === "outerwear" && it0.condition === "like_new" && it0.source.platform === "depop"
     && /Brought in from your Depop shop/.test(it0.log[0].what), "a listing becomes a live item with its words and price");
@@ -975,11 +980,19 @@ closet.stop(); srv.close();
   ok(L.title === "Acne Studios Canada scarf" && L.brand === "Acne Studios" && L.size === "one size" && L.photos.length === 2 && L.price === 95, `a Grailed-style page: its own data blob (${JSON.stringify(L)})`);
   L = pickListing({ url: "https://www.grailed.com/listings/556", jsonld: [], meta: { "og:title": ["Old hat - Grailed"], "product:price:amount": ["30"] }, next: null, text: "" }, { readCounts, readPage });
   ok(L.title === "Old hat" && L.price === 30, "Open Graph alone: the site's name is taken off the title");
+  L = pickListing({ url: "https://www.vinted.fr/items/1", jsonld: [], meta: { "og:title": ["Pull"], "product:price:amount": ["45,00 €"] }, next: null, text: "" }, { readCounts, readPage });
+  ok(L.price === 45, `a decimal comma: “45,00 €” is 45, not 4500 (${L.price})`);
+  L = pickListing({ url: "https://www.vinted.fr/items/1", jsonld: [], meta: { "og:title": ["Manteau"], "product:price:amount": ["1.250 €"] }, next: null, text: "" }, { readCounts, readPage });
+  ok(L.price === 1250, `a dot between thousands: “1.250 €” is 1250, not 1.25 (${L.price})`);
 
   // the server: a shop read, its listings become items (or join the item they already are), photos come in
   const PIC = JPG; const photoAsked = [];
-  const imFetch = async (url) => { photoAsked.push(url); return { ok: true, status: 200, arrayBuffer: async () => PIC.buffer.slice(PIC.byteOffset, PIC.byteOffset + PIC.length) }; };
-  const im = createCloset({ ROOT, comps: fakeComps, dataDir: path.join(TMP, "data", "import"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => true, fetchImpl: imFetch, autoFillWait: null, log: () => {} });
+  const imFetch = async (url, o = {}) => { photoAsked.push(url);
+    if (/redirect/.test(url)) return { ok: false, status: 302, headers: { get: (k) => (k === "location" ? "https://10.0.0.5/x.jpg" : null) } }; // sent on to a computer on the network
+    return { ok: true, status: 200, url, redirect: o.redirect, arrayBuffer: async () => PIC.buffer.slice(PIC.byteOffset, PIC.byteOffset + PIC.length) }; };
+  const imLookup = async (h) => [{ address: /^lan\./.test(h) ? "192.168.1.20" : "93.184.216.34", family: 4 }]; // a name that leads to the home network
+  const imOpts = { ROOT, comps: fakeComps, dataDir: path.join(TMP, "data", "import"), ai: fakeAI, cutout: fakeCut, mailFactory: fakeMail, spawnImpl: fakeSpawn, canShowWindows: () => true, fetchImpl: imFetch, lookupImpl: imLookup, autoFillWait: null, importGapMs: 3600_000, log: () => {} };
+  const im = createCloset(imOpts);
   const is = http.createServer((req, res) => im.handle(req, res, req.url.split("?")[0].split("/").filter(Boolean)));
   await new Promise((r) => is.listen(0, "127.0.0.1", r));
   const IB = `http://127.0.0.1:${is.address().port}`;
@@ -991,9 +1004,9 @@ closet.stop(); srv.close();
   const dl = (n) => `https://www.depop.com/products/me-${n}`;
   importSays.depop = [{ state: "posting", msg: "Finding your shop…" }, { state: "shop", url: "https://www.depop.com/me/", links: [dl("carhartt"), dl("tee"), dl("gone")] },
     { state: "found", listing: { url: dl("carhartt") + "/", title: "Vintage Carhartt Detroit jacket brown", brand: "Carhartt", size: "L", price: 118, photos: ["https://media.depop.test/c1.jpg"], likes: 4 } },
-    { state: "found", listing: { url: dl("tee"), title: "Stussy 8 ball tee", brand: "Stussy", size: "M", price: 40, description: "Black", condition: "Good", photos: ["https://media.depop.test/t1.jpg", "https://media.depop.test/t2.jpg", "http://not-https.test/x.jpg"], likes: 2 } },
+    { state: "found", listing: { url: dl("tee"), title: "Stussy 8 ball tee", brand: "Stussy", size: "M", price: 40, description: "Black", condition: "Good", photos: ["https://media.depop.test/t1.jpg", "https://media.depop.test/t2.jpg", "http://not-https.test/x.jpg", "https://127.0.0.1/p.jpg", "https://media.depop.test/redirect.jpg", "https://lan.depop.test/p.jpg"], likes: 2 } },
     { state: "found", listing: { url: dl("old"), title: "Sold thing", price: 10, sold: true } },
-    { state: "done", read: 3, skipped: 0 }];
+    { state: "done", read: 3, skipped: 0, shop: "https://www.depop.com/me/" }];
   ok((await icall("POST", "/api/closet/import", {})).status === 200, "Bring in my listings: starts for every signed-in marketplace");
   ok(await until(async () => (await iget()).info.imports?.depop?.state === "done"), "the Depop shop is read");
   let S2 = await iget();
@@ -1003,7 +1016,8 @@ closet.stop(); srv.close();
   ok(!S2.items.some((i) => i.title === "Sold thing"), "sold listings are left out");
   ok(/Depop: 1 new item, 1 matched to items you had, 1 sold or gone, left out\./.test(S2.info.imports.depop.msg), `it says what it did (${S2.info.imports.depop.msg})`);
   ok(S2.settings.shops.depop === "https://www.depop.com/me/", "the shop's address is remembered for next time");
-  ok(await until(async () => (await iget()).items.find((i) => i.id === tee.id)?.photos.length === 2) && (await iget()).items.find((i) => i.id === had).photos.length === 1, "the listings' photos come in (https only)");
+  ok(await until(async () => (await iget()).items.find((i) => i.id === tee.id)?.photos.length === 2) && (await iget()).items.find((i) => i.id === had).photos.length === 1, "the listings' photos come in (https only, never from this computer or its network, even after a redirect)");
+  ok(!photoAsked.some((u) => /127\.0\.0\.1|10\.0\.0\.5|lan\./.test(u)) && !(await iget()).items.some((i) => i.pendingPhotos?.length), `…a redirect or a name that leads into the network is never asked for, and none are left waiting (${photoAsked.join(" ")})`);
   ok((await iget()).items.find((i) => i.id === tee.id).photos.every((p) => p.cut === null && p.imported), "…kept as they are (they're what buyers see there)");
   ok(latestStats((await iget()).items.find((i) => i.id === tee.id), "depop")?.likes === 2, "its likes come in too");
   ok((await iget()).items.find((i) => i.id === had).platforms.grailed.state === "off", "the other marketplaces stay as they were");
@@ -1025,9 +1039,71 @@ closet.stop(); srv.close();
   // a shop that no longer shows a live listing: its page is read (sold? gone?)
   await until(async () => (await iget()).info.imports.depop.state === "done");
   jobsSeen.length = 0;
-  importSays.depop = [{ state: "shop", url: "https://www.depop.com/me/", links: [] }, { state: "shop", url: "https://www.depop.com/me/", links: [dl("other")] }, { state: "done", read: 0, skipped: 1 }];
+  importSays.depop = [{ state: "shop", url: "https://www.depop.com/me/", own: true, links: [] }, { state: "shop", url: "https://www.depop.com/me/", own: true, links: [dl("other")] }, { state: "done", read: 0, skipped: 1 }];
   await icall("POST", "/api/closet/import", { platforms: ["depop"] });
-  ok(await until(async () => jobsSeen.some((j) => j.mode === "stats" && j.url === dl("carhartt") + "/")), "a live listing missing from the shop gets its page read");
+  ok(await until(async () => jobsSeen.some((j) => j.mode === "stats" && j.url === dl("carhartt"))), "a live listing missing from your seller page gets its page read");
+  await until(async () => (await iget()).info.imports.depop.state === "done");
+  jobsSeen.length = 0;
+  importSays.depop = [{ state: "shop", url: "https://www.depop.com/someone/", own: false, links: [dl("other")] }, { state: "done", read: 0, skipped: 1, shop: "" }];
+  await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+  await until(async () => (await iget()).info.imports.depop.state === "done"); await sleep(100);
+  ok(!jobsSeen.some((j) => j.mode === "stats"), "…but not when the shop page wasn't confirmed as yours");
+  // a piece you posted from here, then deleted here (its listing still up): not brought back either
+  { const T = im._test.st(), x = (await icall("POST", "/api/closet/items", {})).j.item.id;
+    T.items.find((i) => i.id === x).platforms.depop = { ...T.items.find((i) => i.id === x).platforms.depop, state: "live", url: dl("posted-here") };
+    await icall("DELETE", `/api/closet/items/${x}`);
+    ok((T.ignored.depop || []).includes(dl("posted-here")), "a piece posted from here and deleted here isn't brought back"); }
+  // an import that has to wait for a busy marketplace (a sign-in window open) runs once it's free
+  { let free; signinHold = new Promise((r) => (free = r)); signinSays = { state: "needs", msg: "x" };
+    await icall("POST", "/api/closet/signin/depop", {});
+    const r0 = await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+    ok(r0.status === 200 && (await iget()).info.imports.depop.state === "waiting", "an import waits while that marketplace's window is open");
+    importSays.depop = undefined; free(); signinHold = null;
+    ok(await until(async () => (await iget()).info.imports.depop.state === "done"), "…and runs by itself once the window closes (never stuck waiting)");
+    signinSays = null; }
+  // a long shop: a batch at a time, the next one a few minutes later (by itself)
+  { jobsSeen.length = 0;
+    importSays.depop = [{ state: "shop", url: "https://www.depop.com/me/", own: true, links: [dl("b1"), dl("b2")] }, { state: "found", listing: { url: dl("b1"), title: "Batch one hoodie", price: 30 } }, { state: "done", read: 1, skipped: 0, more: true, shop: "https://www.depop.com/me/" }];
+    await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+    ok(await until(async () => /Reading the rest in a few minutes/.test((await iget()).info.imports.depop.msg || "")), `a batch: it says the rest comes in a few minutes (${(await iget()).info.imports.depop.msg})`);
+    importSays.depop = undefined; }
+  // the next batch never reads again what this run already read (a sold one too), goes on after a restart, and stops
+  { await until(async () => (await iget()).info.imports.depop.state === "done");
+    importSays.depop = [{ state: "shop", url: "https://www.depop.com/me/", own: true, links: [dl("s1"), dl("s2")] }, { state: "found", listing: { url: dl("s1"), title: "Sold one", price: 30, sold: true } }, { state: "done", read: 1, skipped: 0, more: true, own: true, shop: "https://www.depop.com/me/" }];
+    await icall("POST", "/api/closet/import", { platforms: ["depop"] });
+    await until(async () => /few minutes/.test((await iget()).info.imports.depop.msg || ""));
+    const T = im._test.st();
+    ok(T.importMore.depop?.seen.includes(dl("s1")), `the run remembers what it read, sold ones too (${JSON.stringify(T.importMore.depop)})`);
+    T.importMore.depop.batches = 19; im.flush(); jobsSeen.length = 0;
+    const im2 = createCloset(imOpts); // a restart in the gap between batches
+    await im2._test.tick();
+    ok(await until(async () => jobsSeen.some((j) => j.mode === "import" && j.platform === "depop")) && jobsSeen.find((j) => j.mode === "import" && j.platform === "depop").known.includes(dl("s1")), "after a restart the rest of the shop is read, skipping what was read already");
+    ok(await until(async () => !im2._test.st().importMore.depop), "…and a run of batches always ends (at most 20)");
+    im2.stop(); delete T.importMore.depop; importSays.depop = undefined; }
+  // your seller page isn't saved as a pasted link; a link you pasted isn't thrown away
+  { await until(async () => (await iget()).info.imports.depop.state === "done");
+    const T = im._test.st(), was = T.settings.shops.depop; delete T.settings.shops.depop;
+    importSays.depop = [{ state: "shop", url: "https://www.depop.com/sellinghub/selling/active/", own: true, links: [] }, { state: "done", read: 0, skipped: 0, own: true, shop: "https://www.depop.com/sellinghub/selling/active/" }];
+    await icall("POST", "/api/closet/import", { platforms: ["depop"] }); await until(async () => (await iget()).info.imports.depop.state === "done");
+    ok(!T.settings.shops.depop, "your seller page isn't kept as a shop link (it's found the sure way each time)");
+    await icall("POST", "/api/closet/settings", { shops: { depop: "https://www.depop.com/mine/" } });
+    importSays.depop = [{ state: "needs", code: "shop", msg: "That Depop shop doesn't look like yours." }];
+    await icall("POST", "/api/closet/import", { platforms: ["depop"] }); await until(async () => (await iget()).info.imports.depop.state === "needs");
+    ok(T.settings.shops.depop === "https://www.depop.com/mine/", `a link you pasted yourself is never thrown away (${T.settings.shops.depop})`);
+    if (was) T.settings.shops.depop = was; else delete T.settings.shops.depop; importSays.depop = undefined; }
+  // Autopilot's daily read: Depop and Grailed only; Vinted only when you press the button
+  { const vdir = path.join(process.env.CLOSET_HOME, "browser", "vinted"), had_ = fs.existsSync(path.join(vdir, "account.json"));
+    fs.mkdirSync(vdir, { recursive: true }); if (!had_) fs.writeFileSync(path.join(vdir, "account.json"), "{}");
+    const T = im._test.st(); T.autoRan.imported = {}; jobsSeen.length = 0;
+    await im._test.tick(); await sleep(300);
+    ok(!jobsSeen.some((j) => j.mode === "import" && j.platform === "vinted"), `the daily read leaves Vinted alone (${JSON.stringify(jobsSeen.map((j) => j.mode + ":" + j.platform))})`);
+    if (!had_) fs.rmSync(path.join(vdir, "account.json")); }
+  // stopped in the middle of the photos (a restart or an update): they come in when it starts again
+  { const T = im._test.st(), it_ = T.items.find((i) => i.id === had), n0 = it_.photos.length;
+    it_.pendingPhotos = ["https://media.depop.test/r1.jpg"]; im.flush();
+    const im2 = createCloset(imOpts); im2.start();
+    ok(await until(async () => { const x = im2._test.st().items.find((i) => i.id === had); return x.photos.length === n0 + 1 && !x.pendingPhotos; }) && photoAsked.includes("https://media.depop.test/r1.jpg"), "photos still to come after a restart come in, and nothing is left waiting");
+    im2.stop(); }
   // a shop it can't find: you're asked for its address; a bad one is refused
   importSays.grailed = [{ state: "needs", code: "shop", msg: "Couldn't find your Grailed shop. Paste its link in Settings › Marketplaces." }];
   await until(async () => (await iget()).info.imports.depop.state === "done");
@@ -1200,9 +1276,14 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     // your shop (Import): two listings show, a third loads when you scroll; one is marked sold
     if (req.url === "/my-shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Shop</title><main style="min-height:3000px"><a href="/listings/101?ref=shop"><img alt="">Champion hoodie $50</a>
       <a href="/listings/102"><span>Sold</span> Old tee</a><div id=more></div></main><script>addEventListener("scroll", () => { if (scrollY > 400 && !document.getElementById("l103")) document.getElementById("more").innerHTML = '<a id=l103 href="/listings/103">Acne scarf</a>'; });</script>`); }
-    if (req.url === "/listings/101") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Champion hoodie | Grailed</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Champion reverse weave hoodie", description: "Grey, size L", brand: { "@type": "Brand", name: "Champion" }, image: [base0() + "/p/1.jpg", base0() + "/p/2.jpg"].map((u) => u.replace("http:", "https:")), offers: { "@type": "Offer", price: "50.00", priceCurrency: "USD", availability: "https://schema.org/InStock" } })}</script><main><h1>Champion hoodie</h1><p>$50</p><p>7 likes</p></main>`); }
-    if (req.url === "/listings/103") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<head><title>Acne scarf - Grailed</title><meta property="og:title" content="Acne Studios scarf | Grailed"><meta property="og:image" content="https://cdn.example/scarf.jpg"><meta property="product:price:amount" content="95"></head><main><h1>Acne scarf</h1></main>`); }
+    if (req.url === "/listings/101") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Champion hoodie | Grailed</title><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "Product", name: "Champion reverse weave hoodie", description: "Grey, size L", brand: { "@type": "Brand", name: "Champion" }, image: [base0() + "/p/1.jpg", base0() + "/p/2.jpg"].map((u) => u.replace("http:", "https:")), offers: { "@type": "Offer", price: "50.00", priceCurrency: "USD", availability: "https://schema.org/InStock" } })}</script><main><h1>Champion hoodie</h1><p>$50</p><p>7 likes</p><a href="/listings/101/edit">Edit</a></main>`); }
+    if (req.url === "/listings/103") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<head><title>Acne scarf - Grailed</title><meta property="og:title" content="Acne Studios scarf | Grailed"><meta property="og:image" content="https://cdn.example/scarf.jpg"><meta property="product:price:amount" content="95"></head><main><h1>Acne scarf</h1><button>Edit listing</button></main>`); }
     if (req.url === "/shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Shop</title><main>Your shop</main>"); }
+    // someone else's shop (no Edit on its listings), and a shop whose listing sends you to Log in
+    if (req.url === "/their-shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Shop</title><main>${[201, 202, 203, 204].map((n) => `<a href="/listings/${n}">Piece ${n}</a>`).join("")}</main>`); }
+    if (req.url === "/sell/for-sale") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>For sale</title><main>${[201, 202].map((n) => `<a href="/listings/${n}">Piece ${n}</a>`).join("")}</main>`); }
+    if (req.url === "/shop-out") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Shop</title><main><a href="/listings/150">Piece</a><a href="/listings/151">Piece</a></main>`); }
+    if (req.url === "/listings/150") { res.writeHead(302, { location: "/login?next=/listings/150" }); return res.end(); }
     // Grailed's sold page, as far as the Closet cares: it asks Algolia with its public search key
     if (req.url.startsWith("/grailed-sold")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Sold</title><script>fetch('/1/indexes/*/queries?x-algolia-application-id=APP1&x-algolia-api-key=${algoliaKey}',{method:'POST',body:'{}'})</script>`); }
     if (req.url.startsWith("/1/indexes/")) {
@@ -1265,6 +1346,15 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     && found[1].title === "Acne Studios scarf" && found[1].price === 95 && imp.at(-1)?.state === "done", `import: reads each listing that isn't sold (${JSON.stringify(found)})`);
   const imp2 = await runHelper("import", { shop: base + "/my-shop", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 50, scrollMs: 150, known: [base + "/listings/101/", base + "/listings/103?x=1"] });
   ok(imp2.filter((m) => m.state === "found").length === 0 && imp2.at(-1)?.skipped === 3, "import: listings the Closet already has aren't read again");
+  ok(imp.at(-1)?.shop === base + "/my-shop", "import: a shop link whose listings have your Edit button is confirmed as yours");
+  const their = await runHelper("import", { shop: base + "/their-shop", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 20, scrollMs: 100 });
+  ok(!their.some((m) => m.state === "found") && their.at(-1)?.state === "needs" && their.at(-1).code === "shop" && !their.some((m) => m.state === "done"), `import: someone else's shop (no Edit on its listings) brings in nothing and asks for yours (${JSON.stringify(their.at(-1))})`);
+  const bt = await runHelper("import", { shop: base + "/my-shop", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 20, scrollMs: 100, batch: 1 });
+  ok(bt.filter((m) => m.state === "found").length === 1 && bt.at(-1)?.state === "done" && bt.at(-1).more === true, "import: a batch at a time, and it says there's more");
+  const sp = await runHelper("import", { shop: base + "/sell/for-sale", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 20, scrollMs: 100 });
+  ok(sp.filter((m) => m.state === "found").length === 2 && sp.at(-1)?.state === "done" && sp.at(-1).own === true, `import: a saved link that is your seller page counts as yours (${JSON.stringify(sp.at(-1))})`);
+  const so = await runHelper("import", { shop: base + "/shop-out", listingRe: "^http://127\\.0\\.0\\.1:\\d+/listings/\\d+", paceMs: 20, scrollMs: 100 });
+  ok(so.at(-1)?.state === "needs" && so.at(-1).code === "signin" && !so.some((m) => m.state === "done"), `import: signed out halfway: it says so and stops (not “done”) (${JSON.stringify(so.slice(-2))})`);
   const rp2 = await runHelper("reprice", { url: base + "/shop", price: 40 });
   ok(rp2.at(-1)?.state === "needs" && rp2.at(-1).code === "edit", `reprice: no Edit button: it asks you (${JSON.stringify(rp2.at(-1))})`);
   { // Grailed's sold prices: the key read from the page, kept, and found again when it changes

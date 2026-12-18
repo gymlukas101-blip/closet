@@ -158,14 +158,21 @@ The full research, with sources: [docs/RESEARCH.md](docs/RESEARCH.md).
 Sign in to Depop, Grailed or Vinted (Settings › Marketplaces) and the Closet reads your own shop there, in the
 background, with no window: everything you have up comes in as an item with its title, description, price, brand,
 size, condition, photos and likes, already marked live on that marketplace. A piece you have on two marketplaces
-becomes one item (same title words, brand, size and a close price), and a piece you'd already added here by hand
-joins its listing instead of doubling. Sold listings are left out.
+becomes one item, and a piece you'd already added here by hand joins its listing instead of doubling. It joins only
+when it's sure: the item's serial is in the listing ("Ref CL-26-0007"), or the titles are mostly the same words with
+the same brand and size and a close price. When it isn't sure, you get a second item (delete it), never a wrong link.
+Sold listings are left out.
 
-- It runs after your first sign-in, then once a day (Autopilot › **Bring in new listings**), so a listing you post
-  on the marketplace's own app shows up here too. **Settings › Marketplaces › Bring in my listings** runs it now.
+- On Depop and Grailed it runs after your first sign-in, then once a day (Autopilot › **Bring in new listings**), so
+  a listing you post on the marketplace's own app shows up here too. Vinted only when you press **Settings ›
+  Marketplaces › Bring in my listings** (its rules are the strictest). That button runs it now for all of them.
+- It reads 30 listings at a time, a few minutes apart, so a take-down or a price change never waits long for it.
+- Only your own shop: your seller page, or, if it had to find your shop another way, only listings with an Edit
+  button for you. A link it found is kept only once that's confirmed.
 - A live listing that's no longer in your shop gets its page read, so a sale there is noticed.
 - Photos are kept exactly as they are on the marketplace (no background removal).
-- An item you delete here after it came in isn't brought back.
+- An item you delete here isn't brought back, even if its listing is still up.
+- A restart or an update in the middle goes on with the photos where it stopped.
 - If it can't find your shop, it asks for the link (paste it under that marketplace).
 
 Not checked against the live sites from here: it reads the same page data search engines get (schema.org, Open

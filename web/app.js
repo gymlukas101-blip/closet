@@ -4,7 +4,7 @@ import { postingPhotos, PLATFORMS, PLATFORM, PSTATE_LABEL, STATUS_LABEL, CATEGOR
   LIMITS, netOf, readyCheck, listingFor, orderedPhotos, matches, parseMoney, roundPrice, roleOf, PHOTO_ROLE_LABEL, NOTE_MAX } from "./logic.js";
 import { LOGOS, DOMAINS, AI_LOGOS, brandKey } from "./brands.js";
 import { createAvatar, greet } from "./avatar.js";
-import { sfx, installSfx } from "./sfx.js";
+import { sfx, sfxQuiet, installSfx } from "./sfx.js";
 import { insights, RULES, STAT_KEYS, STAT_LABEL } from "./insights.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -142,6 +142,7 @@ function updatePrompt() {
     if (later.v === a.latest && Date.now() - later.at < 20 * 3600_000) return;
     if (!upd.dlg) { upd.dlg = h("dialog", { class: "gate upd", "aria-labelledby": "upd-t" }); document.body.append(upd.dlg); }
     try { upd.dlg.showModal(); } catch { upd.dlg.setAttribute("open", ""); }
+    sfxQuiet("open");
   }
   renderUpdate();
 }
@@ -1517,7 +1518,7 @@ function autopilotGroup() {
       a.cuts === "auto" ? h("div", { class: "cell" }, h("span", { style: "flex:1" }, "Cuts at most"), h("select", { "aria-label": "Cuts a day", onchange: (e) => run(() => api("POST", "/api/closet/settings", { auto: { cutsPerDay: Number(e.target.value) } })) },
         ...[1, 2, 3, 5, 10].map((n) => h("option", { value: n, selected: n === (a.cutsPerDay ?? 3) }, `${n} a day`)))) : null,
       sw("Change prices on live listings too", I.windows ? "When the price changes here, the Closet changes it on Depop and Grailed in a small window. Vinted: it tells you the price to type there, unless Vinted prices too is on." : "Needs the Closet running on a computer. Here, it tells you the new price to type on each marketplace.", "prices", a.prices !== false && I.windows, !I.windows),
-      sw("Bring in new listings", I.windows ? "Listings you post on Depop, Grailed or Vinted themselves come in once a day, with their photos." : "Needs the Closet running on a computer.", "importDaily", a.importDaily !== false && I.windows, !I.windows),
+      sw("Bring in new listings", I.windows ? "Listings you post on Depop or Grailed themselves come in once a day, with their photos. Vinted: when you press Bring in my listings." : "Needs the Closet running on a computer.", "importDaily", a.importDaily !== false && I.windows, !I.windows),
       sw("Vinted prices too", I.windows ? "Changes the price on Vinted the same way. Vinted's rules ban outside tools and it can suspend accounts it catches, so this is your call." : "Needs the Closet running on a computer.", "vintedPrices", !!a.vintedPrices && a.prices !== false && I.windows, !I.windows || a.prices === false),
       sw("Take sold items down everywhere else", I.windows ? "When something sells, it comes down on Depop and Grailed by itself 10 minutes later (time to undo a mistaken sale). Vinted you take down yourself." : "Needs the Closet running on a computer.", "takeDown", a.takeDown !== false && I.windows, !I.windows)),
     h("p", { class: "group-t" }, "Messages on your phone"),
@@ -1555,7 +1556,7 @@ function importLine(p) {
 function importGroup() {
   const I = S.info || {}, any = PLATFORMS.some((p) => I.platforms?.[p]?.signedIn), busyNow = PLATFORMS.some((p) => ["waiting", "working"].includes(I.imports?.[p]?.state));
   return [h("div", { class: "group", style: "margin-top:12px" }, h("div", { class: "cell", style: "padding-top:10px;padding-bottom:10px" },
-    h("span", { style: "flex:1" }, "Already selling there?", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, any ? "Brings in everything you have up on the marketplaces you're signed in to: words, price, photos and likes. New ones come in by themselves once a day." : "Sign in to a marketplace above first.")),
+    h("span", { style: "flex:1" }, "Already selling there?", h("small", { style: "display:block;color:var(--label2);font-size:13px" }, any ? "Brings in everything you have up on the marketplaces you're signed in to: words, price, photos and likes. New ones on Depop and Grailed come in by themselves once a day." : "Sign in to a marketplace above first.")),
     h("button", { class: "small-btn fill", disabled: !any || !I.windows || busyNow, onclick: () => run(async () => { await api("POST", "/api/closet/import", {}); toast("Reading your shops…", "ok", "↓"); }) }, busyNow ? "Reading…" : "Bring in my listings")))];
 }
 function renderSettings() {
@@ -1652,7 +1653,8 @@ function toast(text, tone = "ok", icon = tone === "bad" ? "!" : "✓", action = 
     ...(action ? [h("button", { class: "toast-act", onclick: () => { clearTimeout(toastT); hide(); action.fn(); } }, action.label)] : [])); t.hidden = false;
   toastT = setTimeout(hide, action ? 5000 : tone === "bad" ? Math.min(9000, 4200 + text.length * 25) : 2600);
   // its sound: a sale, a post going up, the AI's work, a problem, or a small "saved"
-  sfx(tone === "bad" ? "error" : /^Sold on /.test(text) ? "sold" : /^(Live on|Posting to|Saved: live on)/.test(text) ? "send" : icon === "✦" ? "magic" : /^(Signed in|Price is now|Back on sale|Brought in)/.test(text) ? "success" : /^Photo removed/.test(text) ? "trash" : "done");
+  // only the window you're looking at chimes (a change pushed to every open tab doesn't ring in all of them)
+  if (document.visibilityState === "visible" && document.hasFocus()) sfx(tone === "bad" ? "error" : /^Sold on /.test(text) ? "sold" : /^(Live on|Posting to|Saved: live on)/.test(text) ? "send" : icon === "✦" ? "magic" : /^(Signed in|Price is now|Back on sale|Brought in)/.test(text) ? "success" : /^Photo removed/.test(text) ? "trash" : "done");
 }
 async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, "bad"); } }
 // the address shows what's open (#item/<id>, …/kit/<marketplace>, …/sold, #settings); Back, a typed address or a
