@@ -36,8 +36,8 @@ const settings = createSettings({ cfgPath: CONFIG, onSaved: (id) => { if (id ===
 chatgpt = createChatGPT({ read: settings.read, update: (fn) => { const r = settings.update(fn); setTimeout(() => closet?.push(), 0); return r; }, log: (m) => console.log("[closet]", m) });
 let updater = null;
 closet = createCloset({ ROOT, readCfg: settings.read, chatgpt, appInfo: () => updater?.info() || null });
-// updates by themselves (server/update.js): checked hourly, put in while nothing is running, then started again
-updater = createUpdater({ ROOT, stateDir: STATE, readCfg: settings.read, log: (m) => console.log("[closet]", m), idle: () => closet.idle(),
+// updates by themselves (server/update.js): checked every 20 minutes, put in while nothing is running, then started again
+updater = createUpdater({ ROOT, stateDir: STATE, readCfg: settings.read, log: (m) => console.log("[closet]", m), idle: () => closet.idle(), onState: () => closet.push(),
   restart: () => { closet.push(); setTimeout(() => { closet.stop(); process.exit(RESTART_CODE); }, 400); } });
 // the ChatGPT sign-in stays fresh while the Closet runs unused (checked every 6 hours, refreshed once a week)
 setTimeout(() => chatgpt.keepAlive(), 60_000).unref();

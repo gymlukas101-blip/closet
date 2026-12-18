@@ -106,10 +106,13 @@ fs.writeFileSync(path.join(HOME, "browser", "depop", "profile", "Cookies"), "coo
   ok(backups.some((f) => /closet-update-/.test(f)) && backups.some((f) => /config-update-/.test(f)) && fs.readFileSync(path.join(HOME, backups.find((f) => /closet-update-/.test(f))), "utf8") === fs.readFileSync(path.join(HOME, "closet.json"), "utf8"), "a copy of the data file and the keys was saved first");
   const n0 = asked; r = await mk().check();
   ok(r.state === "current" && asked === n0 + 1 && calls.length === 1, "asked again: already the newest, nothing downloaded");
+  ok(r.newer === false && r.latest === "", "the newest: no update pop-up");
   await mk({ readCfg: () => ({ updateToken: "ghp_test" }) }).check();
   ok(auth === "Bearer ghp_test", "a private repository: the saved read-only token is sent");
   head = V.three; r = await mk({ canRestart: false }).check();
   ok(r.state === "ready" && /start\.cmd/.test(r.msg) && !fs.readFileSync(path.join(APP, "web", "app.css"), "utf8").includes("version three"), "started without the launcher: it says so and changes nothing");
+  ok(r.newer === true && r.latest === V.three.sha.slice(0, 7) && r.version === V.two.sha.slice(0, 7), `a newer version is out: the page's pop-up gets both versions (${JSON.stringify(r).slice(0, 160)})`);
+  { let told = 0; await mk({ canRestart: false, onState: () => told++ }).check(); ok(told >= 1, "…and the page hears about it at once (not at its next refresh)"); }
   r = await mk({ enabled: false }).check();
   ok(r.state === "off", "CLOSET_NO_UPDATE: never updates");
   const made = backupData(HOME, "daily-2026-12-17", 2); backupData(HOME, "daily-2026-12-18", 2); backupData(HOME, "daily-2026-12-19", 2);

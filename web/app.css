@@ -684,3 +684,8 @@ dialog.gate[open] .gate-card { animation: gate-in .45s var(--spring); }
 @media (prefers-reduced-motion: reduce) { .hello, .hello-av, .hello-t span, .hello-p, .hello-go, .hello-glow { animation: none !important; opacity: 1; } }
 
 @media (max-width: 520px) { .me, .me .memo { width: 52px; height: 62px; } }
+
+/* an update is available: the pop-up's round arrow */
+.upd-icon { width: 56px; height: 56px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; font-size: 30px; font-weight: 600; color: #fff; background: linear-gradient(180deg, #34aadc, #007aff); box-shadow: 0 6px 18px rgba(0,122,255,.35); }
+.upd-ver { display: block; text-align: center; color: var(--label2); font-size: 12px; margin: -4px 0 14px; font-variant-numeric: tabular-nums; }
+dialog.gate:focus, dialog.gate:focus-visible { outline: none; }
