@@ -24,6 +24,7 @@
 // views?, likes?, offers? }.
 // Never types a password, never solves a check, never messages anyone. A sign-in page or a security check → "needs".
 import { browserDir } from "./paths.js";
+import { pickBrowser, openWindow } from "./realbrowser.js";
 import { pageData, pickListing } from "./shopread.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -107,12 +108,18 @@ async function launch(platform, o = {}) {
   const dir = o.profile || profileDir(platform);
   fs.mkdirSync(dir, { recursive: true });
   const opts = { headless: !!o.headless, viewport: o.headless ? { width: 1280, height: 900 } : null, chromiumSandbox: process.env.CLOSET_NO_SANDBOX !== "1", args: o.headless ? [] : [o.background ? "--start-minimized" : "--start-maximized"] };
-  // CLOSET_BROWSER: a Chromium to use instead (a computer whose Playwright browsers sit somewhere else).
-  // CLOSET_NO_SANDBOX=1: tests in a cloud container that runs as root only; a real run keeps Chromium's sandbox.
-  if (process.env.CLOSET_BROWSER) return await chromium.launchPersistentContext(dir, { ...opts, executablePath: process.env.CLOSET_BROWSER });
-  try { return await chromium.launchPersistentContext(dir, { ...opts, channel: o.headless ? undefined : "chrome" }); }
-  catch { return await chromium.launchPersistentContext(dir, opts); } // no Chrome installed: Playwright's own Chromium
+  // the same browser the profile was signed in with (server/realbrowser.js): a profile's sign-ins only open in it.
+  // CLOSET_BROWSER: a Chromium to use instead. CLOSET_NO_SANDBOX=1: tests in a cloud container that runs as root only.
+  const b = await pickBrowser(dir);
+  if (!b) throw new Error("Executable doesn't exist: no Chrome, Edge or Playwright Chromium"); // → no-browser: the Closet downloads one
+  return await chromium.launchPersistentContext(dir, { ...opts, executablePath: b.exe });
 }
+// what a page that a marketplace refused looks like: "you have been blocked" (Cloudflare), "Sorry, not authorized" (Depop)
+async function refused(page) {
+  const t = await page.evaluate(() => (document.title + " " + (document.body?.innerText || "").slice(0, 1500))).catch(() => "");
+  return /you have been blocked|sorry, not authorized|403 forbidden|access denied|error 1020/i.test(t);
+}
+const refusedMsg = (p) => `${cap(p)} refused the posting window (“not authorized” or “blocked”). ${cap(p)} can block a window that a program fills in. Post this one yourself: the Closet copies everything for you (Post it yourself).`;
 
 export async function runJob(job) {
   const P = SEL[job.platform];
@@ -162,6 +169,7 @@ export async function runJob(job) {
     say({ state: "posting", msg: "Opening the sell page…" });
     await page.goto(sell, { waitUntil: "domcontentloaded", timeout: 45000 });
     await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+    if (await refused(page)) return finish({ state: "needs", code: "blocked", msg: refusedMsg(job.platform) });
     if (new RegExp(P.signedOut, "i").test(page.url()) || await page.locator("input[type=password]").first().isVisible().catch(() => false)) {
       await ctx.close().catch(() => {});
       return say({ state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more. Sign in, then press Post again.` });
@@ -293,6 +301,7 @@ const dollars = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
 // does the page show this price? "$45", "$45.00", "US$45", "45 $"
 const showsPrice = (text, price) => new RegExp(`(?:\\$|US\\$|USD\\s?)\\s?${dollars(price).replace(".", "\\.")}(?:\\.00)?(?!\\d)|(?<![\\d.])${dollars(price).replace(".", "\\.")}(?:\\.00)?\\s?\\$`).test(String(text || ""));
 async function guard(page, P, job) {
+  if (await refused(page)) return { state: "needs", code: "blocked", msg: refusedMsg(job.platform) };
   if (new RegExp(P.signedOut, "i").test(page.url()) || await page.locator("input[type=password]").first().isVisible().catch(() => false))
     return { state: "needs", code: "signin", msg: `Not signed in to ${cap(job.platform)} any more. Sign in, and it tries again.` };
   if (await page.locator("iframe[src*=captcha], iframe[title*=challenge i], #challenge-form").first().isVisible().catch(() => false))
@@ -364,67 +373,74 @@ async function waitClosed(ctx, isClosed, max) { const until = Date.now() + max; 
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 // sign in yourself; the Closet keeps only the browser profile (like any browser remembers a sign-in)
-// A window at the marketplace's sell page, signed in with this marketplace's own browser profile. You sign in there
-// yourself; once the sell page shows signed in, the window says so and closes by itself, and the Closet goes on.
-// o: { base, headless, profile, everyMs, settleMs, timeoutMs } (tests: a stand-in site and quicker checks)
+// A plain window of the computer's own Chrome or Edge at the marketplace's sell page, with this marketplace's own
+// profile (server/realbrowser.js). You sign in there and close it; the Closet then checks the profile once.
+// o: { base, headless, profile, windowMs, everyMs, settleMs, checkMs } (tests: a stand-in site and quicker checks)
 export async function signIn(platform, o = {}) {
   const P = SEL[platform];
   if (!P) return say({ state: "error", msg: "Unknown marketplace. Use depop, grailed or vinted." });
   const name = cap(platform), sell = o.base ? o.base + new URL(P.sell).pathname : P.sell;
-  const everyMs = o.everyMs ?? 1500, settleMs = o.settleMs ?? 4000, timeoutMs = o.timeoutMs ?? 30 * 60e3;
-  if (!o.headless) console.error(`\nCloset: sign in to ${name}\nA window opens. Sign in there yourself (your password goes only to ${name}).\nIt closes by itself once you're in.\n`);
-  const ctx = await launch(platform, o);
-  let closed = false; ctx.on("close", () => { closed = true; });
-  const page = ctx.pages()[0] || await ctx.newPage();
-  page.on("close", () => { if (!closed) ctx.close().catch(() => {}); }); // closing the sign-in tab ends it
-  const opened = Date.now();
-  await page.goto(sell, { waitUntil: "domcontentloaded" }).catch(() => {});
-  const site = new URL(sell).hostname.replace(/^www\./, "").split(".")[0];
-  // what the page shows: "form" (the sell form: signed in for sure), "maybe" (on the marketplace, past its sign-in and
-  // sign-up pages, no password, email or user-name box, no "are you human?" check), or "" (not signed in yet)
-  const look = async () => {
-    const u = page.url();
-    if (!/^https?:/.test(u) || !new URL(u).hostname.includes(site) || new RegExp(P.signedOut, "i").test(u)) return "";
-    return await page.evaluate(() => {
-      const vis = (n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden"; };
-      const text = (document.title + " " + (document.body?.innerText || "").slice(0, 3000)).toLowerCase();
-      if (/just a moment|attention required|verify you are (a )?human|checking your browser|refresh this page|enable javascript and cookies|access denied|captcha/.test(text)
-        || document.querySelector("iframe[src*='challenges.cloudflare.com'],iframe[src*='captcha'],#challenge-running,#challenge-form")) return "";
-      if ([...document.querySelectorAll("input[type=password],input[type=email],input[autocomplete=username],input[name*=email i],input[name*=username i],input[name*=login i]")].some(vis)) return "";
-      const form = [...document.querySelectorAll("textarea,input")].some((n) => vis(n) && (n.tagName === "TEXTAREA"
-        || /descri|title|price/i.test([n.name, n.id, n.placeholder, n.getAttribute("aria-label"), n.labels?.[0]?.innerText].join(" "))));
-      return form ? "form" : "maybe";
-    }).catch(() => null); // null: the window is closing, so what it showed last stands
-  };
-  // closes by itself on the sell form, seen twice in a row; if you close the window yourself, a page that looks
-  // signed in is enough
-  let seen = false, last = "", state = "", lastUrl = "";
-  while (!closed && Date.now() - opened < timeoutMs) {
-    await sleep(everyMs);
-    if (closed || Date.now() - opened < settleMs) continue; // the sell page sends a signed-out visitor on after a moment
-    const st = await look();
-    const u = st ? page.url() : "";
-    if (st !== null && !closed) { state = st; lastUrl = page.url(); }
-    if (st === "form" && u === last) { seen = true; break; }
-    last = st === "form" ? u : "";
-  }
-  // closed by you: the sell form counts, and so does the sell page's own address without a sign-in box (a marketplace
-  // that asks a signed-in seller something first); its home page or any other page doesn't
-  if (closed && (state === "form" || (state === "maybe" && lastUrl.split(/[?#]/)[0].replace(/\/$/, "") === sell.split(/[?#]/)[0].replace(/\/$/, "")))) seen = true;
-  if (seen) {
-    fs.writeFileSync(path.join(path.dirname(o.profile || profileDir(platform)), "account.json"), JSON.stringify({ signedInAt: new Date().toISOString() }));
-    await page.evaluate((n) => {
-      const d = document.createElement("div");
-      d.textContent = "✓ Signed in to " + n + ". Going back to the Closet…";
-      d.style.cssText = "position:fixed;inset:auto 0 32px;margin:auto;width:max-content;max-width:90vw;padding:14px 22px;border-radius:14px;background:#111;color:#fff;font:600 17px/1.3 -apple-system,system-ui,sans-serif;z-index:2147483647;box-shadow:0 10px 40px #0005";
-      document.body.append(d);
-    }, name).catch(() => {});
-    await sleep(o.headless ? 50 : 1500);
-  }
-  if (!closed) await ctx.close().catch(() => {});
-  const r = { state: seen ? "signed-in" : "needs", msg: seen ? "Signed in." : "It doesn't look like the sign-in finished." };
+  const timeoutMs = o.timeoutMs ?? 30 * 60e3;
+  if (!o.headless) console.error(`\nCloset: sign in to ${name}\nA window opens. Sign in there yourself (your password goes only to ${name}), then close it.\n`);
+  const profile = o.profile || profileDir(platform);
+  const b = await pickBrowser(profile);
+  if (!b) { const r = { state: "error", code: "no-browser", msg: "The posting browser isn't set up yet. The Closet is setting it up." }; say(r); return r; }
+  // 1. the computer's own browser, opened like any other window: nothing drives or watches it, so the marketplace sees
+  //    a normal visit. You sign in and close it (it can't close by itself: nothing is watching it).
+  const win = openWindow({ exe: b.exe, profile, url: sell, headless: !!o.headless, noSandbox: process.env.CLOSET_NO_SANDBOX === "1" });
+  say({ state: "window", msg: `Sign in to ${name} in the window that opened, then close it.` });
+  await Promise.race([win.done, sleep(o.windowMs ?? timeoutMs)]);
+  await win.close();
+  // 2. one look in the Closet's own window (which says it's driven by a program): signed in, still signed out, or refused
+  const v = await checkSignedIn(platform, { profile, sell, headless: o.headless, everyMs: o.everyMs, settleMs: o.settleMs, checkMs: o.checkMs });
+  if (v === "signed-in") fs.writeFileSync(path.join(path.dirname(profile), "account.json"), JSON.stringify({ signedInAt: new Date().toISOString(), browser: b.kind }));
+  const r = v === "signed-in" ? { state: "signed-in", msg: "Signed in." }
+    : v === "blocked" ? { state: "needs", code: "blocked", msg: `${name} refuses the Closet's own window (its “not authorized” or “you have been blocked” page): ${name} doesn't let a program fill in its pages. So on ${name} you post with Post it yourself (the Closet copies everything for you), and sales still come in from your sale e-mails (Settings › Sale e-mails). If ${name} was blocked in the sign-in window too, that's your network: turn off any VPN or try another Wi-Fi, then press Sign in again.` }
+    : { state: "needs", msg: "It doesn't look like the sign-in finished. Press Sign in, sign in, then close the window." };
   say(r);
   return r;
+}
+// the sell page in the Closet's own window, with the profile you just signed in with
+async function checkSignedIn(platform, { profile, sell, headless, everyMs = 1500, settleMs = 4000, checkMs = 30000 }) {
+  const P = SEL[platform];
+  const ctx = await launch(platform, { profile, headless, background: true });
+  try {
+    const page = ctx.pages()[0] || await ctx.newPage();
+    const opened = Date.now();
+    await page.goto(sell, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+    const site = new URL(sell).hostname.replace(/^www\./, "").split(".")[0];
+    let last = "", maybe = 0, out = 0;
+    while (Date.now() - opened < checkMs) {
+      await sleep(everyMs);
+      if (await refused(page)) return "blocked";
+      if (Date.now() - opened < settleMs) continue; // the sell page sends a signed-out visitor on after a moment
+      const st = await look(page, site, P);
+      const u = page.url();
+      if (st === "form" && u === last) return "signed-in";
+      last = st === "form" ? u : "";
+      maybe = st === "maybe" && u.split(/[?#]/)[0].replace(/\/$/, "") === sell.split(/[?#]/)[0].replace(/\/$/, "") ? maybe + 1 : 0;
+      if (maybe >= 3) return "signed-in"; // a marketplace that asks a signed-in seller something first
+      out = st === "" ? out + 1 : 0;
+      if (out >= 3) return "needs";
+    }
+    return "needs";
+  } finally { await ctx.close().catch(() => {}); }
+}
+// what the page shows: "form" (the sell form: signed in for sure), "maybe" (on the marketplace, past its sign-in and
+// sign-up pages, no password, email or user-name box, no "are you human?" check), or "" (not signed in yet)
+async function look(page, site, P) {
+  const u = page.url();
+  if (!/^https?:/.test(u) || !new URL(u).hostname.includes(site) || new RegExp(P.signedOut, "i").test(u)) return "";
+  return await page.evaluate(() => {
+    const vis = (n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden"; };
+    const text = (document.title + " " + (document.body?.innerText || "").slice(0, 3000)).toLowerCase();
+    if (/just a moment|attention required|verify you are (a )?human|checking your browser|refresh this page|enable javascript and cookies|access denied|captcha/.test(text)
+      || document.querySelector("iframe[src*='challenges.cloudflare.com'],iframe[src*='captcha'],#challenge-running,#challenge-form")) return "";
+    if ([...document.querySelectorAll("input[type=password],input[type=email],input[autocomplete=username],input[name*=email i],input[name*=username i],input[name*=login i]")].some(vis)) return "";
+    const form = [...document.querySelectorAll("textarea,input")].some((n) => vis(n) && (n.tagName === "TEXTAREA"
+      || /descri|title|price/i.test([n.name, n.id, n.placeholder, n.getAttribute("aria-label"), n.labels?.[0]?.innerText].join(" "))));
+    return form ? "form" : "maybe";
+  }).catch(() => "");
 }
 
 // what the sell form looks like to the helper: every input's label, placeholder and name, and a screenshot

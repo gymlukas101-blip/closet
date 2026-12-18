@@ -1290,9 +1290,10 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
       res.writeHead(200, { "content-type": "text/html" });
       if (u.startsWith("/products/create")) return res.end(inn ? "<title>Sell</title><form><label>Description<textarea></textarea></label><button>Post</button></form>"
         : "<title>Sell</title><p>Loading…</p><script>setTimeout(() => location.href = '/login/?redirect=/products/create/', 600)</script>"); // a signed-out visitor is sent on after a moment
-      if (u.startsWith("/login")) return res.end(`<title>Log in</title><label>Email<input type=email></label>${u.includes("auto") ? "<script>setTimeout(() => { document.cookie = 's=1; path=/'; location.href = '/products/create/'; }, 1200)</script>" : ""}`);
+      if (u.startsWith("/login")) return res.end(`<title>Log in</title><label>Email<input type=email></label>${u.includes("auto") ? "<script>setTimeout(() => { document.cookie = 's=1; path=/; max-age=86400'; location.href = '/products/create/'; }, 1200)</script>" : ""}`);
       if (u.startsWith("/auth")) return res.end("<title>Verify</title><label>Password<input type=password></label>");
       if (u.startsWith("/check")) return res.end("<title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p>"); // a bot check, which Depop shows first
+      if (u.startsWith("/blocked")) return res.end("<title>Attention Required! | Cloudflare</title><h1>Sorry, you have been blocked</h1><p>You are unable to access depop.com</p>"); // refused outright
       res.end("");
     });
     await new Promise((r) => ss.listen(0, "127.0.0.1", r));
@@ -1305,7 +1306,7 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
       const profile = path.join(TMP, "si-" + name, "profile"); fs.mkdirSync(profile, { recursive: true });
       process.stdout.write = () => true;
       const t = Date.now();
-      try { return { ...(await signIn("depop", { base, headless: true, profile, everyMs: 200, settleMs: 1000, timeoutMs })), secs: (Date.now() - t) / 1000, account: fs.existsSync(path.join(TMP, "si-" + name, "account.json")) }; }
+      try { return { ...(await signIn("depop", { base, headless: true, profile, windowMs: 2500, everyMs: 200, settleMs: 1000, checkMs: timeoutMs })), secs: (Date.now() - t) / 1000, account: fs.existsSync(path.join(TMP, "si-" + name, "account.json")) }; }
       finally { process.stdout.write = w0; }
     };
     const out = await run("out", sb, 4000);
@@ -1315,8 +1316,34 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     ok(pw.state === "needs" && !pw.account, `sign-in: a page still asking for a password isn't signed in either (${JSON.stringify(pw)})`);
     const chk = await run("chk", sb + "/check?x", 3000).catch((e) => ({ error: e.message }));
     ok(chk.state === "needs" && !chk.account, `sign-in: an "are you human?" check page isn't signed in (${JSON.stringify(chk)})`);
+    const blk = await run("blk", sb + "/blocked?x", 3000).catch((e) => ({ error: e.message }));
+    ok(blk.state === "needs" && blk.code === "blocked" && !blk.account && /post it yourself/i.test(blk.msg), `sign-in: a marketplace that refuses the Closet's window says so, and points to Post it yourself (${JSON.stringify(blk)})`);
     const auto = await run("auto", sb + "/login/auto#", 15000).catch((e) => ({ error: e.message }));
-    ok(auto.state === "signed-in" && auto.account && auto.secs < 8, `sign-in: once the sell page shows you signed in, it says so and closes by itself (${JSON.stringify(auto)})`);
+    ok(auto.state === "signed-in" && auto.account && auto.secs < 12, `sign-in: signed in in the plain window, then closed: the check finds the profile signed in (${JSON.stringify(auto)})`);
+    { // the sign-in window is an ordinary one: no remote control, so Chrome doesn't tell the site a program drives it
+      const { openWindow } = await import("../server/realbrowser.js");
+      const { EventEmitter } = await import("node:events"), seen = [];
+      const w = openWindow({ exe: "chrome", profile: path.join(TMP, "si-plain"), url: "http://x/", spawnImpl: (exe, args) => { seen.push(args); const c = new EventEmitter(); c.kill = () => c.emit("exit", 0); return c; } });
+      ok(seen[0].includes("http://x/") && !seen[0].some((a) => /remote-debugging|enable-automation|automationcontrolled/i.test(a)), "sign-in window: opened with no remote control at all");
+      await w.close(); ok(w.closed(), "…and closes when asked");
+    }
+    { // which browser a profile lives in: chosen once and kept, since a profile's sign-ins only open in the browser that made it
+      const { pickBrowser, installedBrowsers } = await import("../server/realbrowser.js");
+      const env = { ...process.env }; delete env.CLOSET_BROWSER;
+      const ex = (list) => (f) => list.includes(f);
+      const win = installedBrowsers({ PROGRAMFILES: "C:\\PF", "PROGRAMFILES(X86)": "C:\\PF86", LOCALAPPDATA: "C:\\L" }, "win32", ex(["C:\\PF86\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\L\\Google\\Chrome\\Application\\chrome.exe"]));
+      ok(win.map((b) => b.kind).join() === "chrome,edge" && /chrome\.exe$/.test(win[0].exe), `Windows: finds Chrome (also a per-user install) and Edge (${JSON.stringify(win)})`);
+      const fresh = path.join(TMP, "pb-new", "profile"), old = path.join(TMP, "pb-old", "profile");
+      fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, "Local State"), "{}");
+      const edgeOnly = [{ kind: "edge", exe: process.execPath }];
+      const a = await pickBrowser(fresh, { env, installed: edgeOnly, bundled: async () => "/x/chromium" });
+      ok(a?.kind === "edge", `a new profile without Chrome uses Edge (${JSON.stringify(a)})`);
+      const a2 = await pickBrowser(fresh, { env, installed: [{ kind: "chrome", exe: "/nope" }], bundled: async () => null });
+      ok(a2?.kind === "edge", "…and keeps it, even once Chrome is there (its sign-ins live in Edge)");
+      const b = await pickBrowser(old, { env, installed: edgeOnly, bundled: async () => "/x/chromium" });
+      ok(b?.kind === "chromium", `a profile from before (made by Chromium when there was no Chrome) stays with Chromium (${JSON.stringify(b)})`);
+      ok((await pickBrowser(path.join(TMP, "pb-none", "profile"), { env, installed: [], bundled: async () => null })) === null, "no browser at all: none (the Closet downloads one)");
+    }
     if (env0 === undefined) delete process.env.CLOSET_BROWSER; if (sb0 === undefined) delete process.env.CLOSET_NO_SANDBOX;
     ss.close();
   }

@@ -17,7 +17,9 @@ It runs on your own computer: a small Node server and a web page, with your phon
 
 ## Updates happen by themselves
 
-There is nothing to press. Once an hour the Closet asks GitHub whether there is a newer version. When there is, it:
+There is nothing to press. Every 20 minutes the Closet asks GitHub whether there is a newer version. When there is,
+a pop-up says **An update is available** with **Update now** (on the Closet's computer; **Later** hides it until
+tomorrow). Either way, it:
 
 1. downloads it next to the code and checks it (every file reads correctly, and the new version starts on a spare
    port with an empty data folder);
@@ -53,7 +55,7 @@ your work in progress is never overwritten.
 | **ChatGPT or Claude** | Fills in listings and researches prices | Press **Continue with ChatGPT** on the computer the Closet runs on, or **Connect Claude** (see below) |
 | **Phone** | Add clothes with your phone's camera | Scan the QR code with your phone (same Wi-Fi), then Share › Add to Home Screen. On Windows, the first start asks whether Node may use the network: allow it on private networks, or the phone can't connect |
 | **Sale e-mails** | Marks items sold everywhere by itself | Your e-mail and an app password (Gmail: turn on 2-Step Verification, then myaccount.google.com/apppasswords). Only Depop, Grailed and Vinted mail is read, every 5 minutes; nothing is ever sent. For an e-mail provider the Closet doesn't know, a **Mail server** box appears: ask your provider for its IMAP server name |
-| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in** and sign in yourself in the window that opens. It closes by itself once you're in. Your password goes only to the marketplace |
+| **Marketplaces** | Posting to Depop and Grailed; reading views and likes (Vinted too) | Press **Sign in**, sign in yourself in the Chrome or Edge window that opens, then close it. Your password goes only to the marketplace |
 | Photoroom (optional) | Cleaner cut-outs on fuzzy knits | A Photoroom API key (about $0.02 a photo). Without one, background removal runs free on this computer |
 
 ## Signing in, once
@@ -69,8 +71,20 @@ Sign-ins are kept as long as each service allows:
 - **ChatGPT:** the Closet refreshes the sign-in by itself before it runs out, and at least once a week while it sits
   unused, so it doesn't lapse.
 - **Claude:** the key stays until you remove it.
-- **Depop, Grailed and Vinted:** each has its own browser window that keeps its cookies. Never clear them, and tick
+- **Depop, Grailed and Vinted:** each has its own browser profile that keeps its cookies. Never clear them, and tick
   "Remember me" if the site asks.
+
+**How a marketplace sign-in works.** **Sign in** opens your computer's own Chrome (or Edge, if there's no Chrome) as
+an ordinary window, with that marketplace's own profile. Nothing drives or watches that window, so the marketplace
+sees a normal visit. Sign in, then close the window. The Closet then opens the sell page once in its own window to
+check that you're signed in.
+
+The Closet's own window (the one that fills in listings) is driven by a program, and Chrome tells every site so. Depop
+and Grailed can refuse such a window: Depop shows "Sorry, not authorized (403 Forbidden)" and Grailed shows "You have
+been blocked". The Closet doesn't hide what its window is. When a marketplace refuses it, the Closet says so and that
+marketplace switches to **Post it yourself**: the Closet copies the title, description, price and photos for you, and
+sales still come in from your sale e-mails (Settings › Sale e-mails). If the sign-in window itself is blocked too, the cause is the network: turn off
+any VPN or try another Wi-Fi, then press **Sign in** again.
 
 ## Continue with ChatGPT
 
