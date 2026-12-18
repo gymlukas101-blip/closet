@@ -188,7 +188,9 @@ While the Closet is on, it works by itself. Every switch is under **Settings ›
   marked by mistake can still be undone. Vinted: it tells you to take it down yourself. If a marketplace signed the
   Closet out, the sign-in pop-up asks you to sign in, and it carries on.
 - **Keeps live prices in step.** Change the price in the Closet and it changes on Depop and Grailed in a small window.
-  Vinted: it says the price to type, and you press **Done**.
+  Vinted: it says the price to type, and you press **Done**. Or switch on **Settings › Autopilot › Vinted prices
+  too** and Vinted changes by itself as well. Vinted's rules ban outside tools and it can suspend accounts it catches,
+  so that switch starts off and is your call.
 - **Price cuts.** When an item has been listed 7 days or more and Insights says to drop the price, the home screen
   (and your phone) asks: **Cut to $X?** One tap cuts it. Set **Price cuts** to *By itself* and it cuts on its own:
   at most 20% at a time, a few items a day, never below "Lowest you'd take". *Off* stops both.

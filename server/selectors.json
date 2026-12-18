@@ -164,6 +164,17 @@
     },
     "submit": [
       "role:button:^(upload|post|publish)$"
+    ],
+    "edit": [
+      "role:link:^edit( listing| item)?$",
+      "role:button:^edit( listing| item)?$"
+    ],
+    "editUrl": [
+      "^(https://www\\.vinted\\.[a-z.]+/items/\\d+).*$",
+      "$1/edit"
+    ],
+    "save": [
+      "role:button:^(save|save changes|update|update item|upload)$"
     ]
   }
 }

@@ -79,7 +79,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODES = { depop: ["assist", "auto"], grailed: ["assist", "auto"], vinted: ["kit"] };
 const DEFAULT_MODES = { depop: "assist", grailed: "assist", vinted: "kit" };
 // what Autopilot does (Settings › Autopilot). cuts: "off" | "ask" (a one-tap question) | "auto" (cuts by itself)
-const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
+const AUTO_DEFAULT = { stats: true, review: true, reviewsPerDay: 2, notify: "", prices: true, vintedPrices: false, cuts: "ask", cutsPerDay: 3, takeDown: true, comps: true };
 const CUT_MAX = 20; // Autopilot never cuts more than this % at once by itself: a bigger cut is a question
 const fmt$ = (n) => "$" + (Number(n) % 1 ? Number(n).toFixed(2) : Number(n));
 const MAX_PHOTO = 12 * 1024 * 1024, MAX_PHOTOS = 12, MAX_ITEMS = 5000;
@@ -448,7 +448,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
 
   // ---------------------------------------------------------------- your live listings follow the Closet
   // A price change here (yours, or Autopilot's cut) goes to each live listing: Depop and Grailed by the helper (in a
-  // small window, your signed-in profile); Vinted, or when the helper can't, you change it there and press Done.
+  // small window, your signed-in profile), Vinted too with "Vinted prices too" on; otherwise, or when the helper
+  // can't, you change it there and press Done.
   const priceTimers = new Map(); let downTimer = null;
   const waitWords = () => { const m = Math.max(1, Math.round(takeDownWait / 60000)); return `${m} minute${m === 1 ? "" : "s"}`; };
   function syncPricesSoon(iid, wait = priceWait) { clearTimeout(priceTimers.get(iid)); priceTimers.set(iid, setTimeout(() => { priceTimers.delete(iid); syncPrices(iid); }, wait)); }
@@ -459,7 +460,8 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i].itemId === it.id && queue[i].platform === p && queue[i].mode === "reprice") queue.splice(i, 1);
       if (Number(s.price) === Number(it.price)) { if (s.priceDue != null) Object.assign(s, { priceDue: null, msg: "" }); continue; }
       const name = PLATFORM[p].name;
-      const byHelper = st.settings.auto.prices && st.settings.modes[p] !== "kit" && s.url && canShowWindows() && signedIn(p);
+      // Vinted bans listing tools, so its prices are changed by the helper only with its own switch on (Settings › Autopilot)
+      const byHelper = st.settings.auto.prices && (p === "vinted" ? st.settings.auto.vintedPrices : st.settings.modes[p] !== "kit") && s.url && canShowWindows() && signedIn(p);
       s.priceDue = it.price;
       s.msg = byHelper ? `Changing the price to ${fmt$(it.price)} on ${name}…` : `Change the price to ${fmt$(it.price)} on ${name}, then press Done.`;
       if (byHelper) queue.push({ itemId: it.id, platform: p, mode: "reprice", url: s.url, price: it.price });
@@ -786,7 +788,7 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
         if (body.showRef !== undefined) st.settings.showRef = !!body.showRef;
         if (body.auto && typeof body.auto === "object") {
           const a = { ...st.settings.auto }, b2 = body.auto;
-          for (const k of ["stats", "review", "prices", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
+          for (const k of ["stats", "review", "prices", "vintedPrices", "takeDown", "comps"]) if (b2[k] !== undefined) a[k] = !!b2[k];
           if (b2.cuts !== undefined) { if (!["off", "ask", "auto"].includes(b2.cuts)) return send(400, { ok: false, error: "Price cuts: off, ask or auto." }); a.cuts = b2.cuts; }
           if (b2.cutsPerDay !== undefined) { const n = Number(b2.cutsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Cuts a day: 0 to 10." }); a.cutsPerDay = n; }
           if (b2.reviewsPerDay !== undefined) { const n = Number(b2.reviewsPerDay); if (!Number.isInteger(n) || n < 0 || n > 10) return send(400, { ok: false, error: "Reviews a day: 0 to 10." }); a.reviewsPerDay = n; }
@@ -795,7 +797,10 @@ export function createCloset({ ROOT, dataDir = STATE, readCfg = () => ({}), clou
             if (v && !/^[A-Za-z0-9_-]{6,64}$/.test(v) && !/^https:\/\/[a-z0-9.-]+(:\d+)?\/[A-Za-z0-9_-]{1,64}$/i.test(v)) return send(400, { ok: false, error: "A topic is 6-64 letters, numbers, - or _ (or your own server's https://…/topic)." });
             a.notify = v;
           }
+          const vintedOn = a.vintedPrices && !st.settings.auto.vintedPrices;
           st.settings.auto = a;
+          // just switched on: Vinted prices that were waiting for you are changed by the helper now
+          if (vintedOn) for (const it of st.items) if (it.status !== "sold" && it.platforms.vinted?.priceDue != null) syncPricesSoon(it.id, 0);
         }
         changed(); return send(200, { ok: true, settings: st.settings });
       }

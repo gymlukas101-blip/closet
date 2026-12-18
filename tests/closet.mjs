@@ -702,7 +702,7 @@ closet.stop(); srv.close();
   const T = pilot._test;
 
   let s = (await pcall("GET", "/api/closet")).j;
-  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":"","prices":true,"cuts":"ask","cutsPerDay":3,"takeDown":true,"comps":true}', `Autopilot starts on: daily reads, 2 AI looks a day, prices follow, cuts asked, sold items come down, sold prices looked up (${JSON.stringify(s.settings.auto)})`);
+  ok(JSON.stringify(s.settings.auto) === '{"stats":true,"review":true,"reviewsPerDay":2,"notify":"","prices":true,"vintedPrices":false,"cuts":"ask","cutsPerDay":3,"takeDown":true,"comps":true}', `Autopilot starts on: daily reads, 2 AI looks a day, prices follow, cuts asked, sold items come down, sold prices looked up (${JSON.stringify(s.settings.auto)})`);
   ok((await pcall("POST", "/api/closet/settings", { auto: { cuts: "always" } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { cutsPerDay: 20 } })).status === 400, "price cuts: off, ask or auto; 0-10 a day");
   ok((await pcall("POST", "/api/closet/notify/test", {})).status === 409, "a test message needs a topic first");
   ok((await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 11 } })).status === 400 && (await pcall("POST", "/api/closet/settings", { auto: { reviewsPerDay: 1.5 } })).status === 400, "reviews a day: 0 to 10, whole");
@@ -843,6 +843,26 @@ closet.stop(); srv.close();
   ok(await until(async () => (await pcall("GET", "/api/closet")).j.info.platforms.depop.signedIn === true), "signed in again");
   ok(await until(async () => (await pget(y)).platforms.depop.price === 50 && (await pget(y)).platforms.depop.priceDue == null), "what waited for the sign-in runs by itself");
   signinSays = null;
+  // Vinted prices too: off by default (Vinted bans listing tools); switched on, the helper changes Vinted as well
+  ok((await pcall("GET", "/api/closet")).j.settings.auto.vintedPrices === false, "Vinted prices by the helper are off until you switch them on");
+  const vAcct = path.join(process.env.CLOSET_HOME, "browser", "vinted", "account.json");
+  fs.mkdirSync(path.dirname(vAcct), { recursive: true }); fs.writeFileSync(vAcct, "{}");
+  ok(await until(async () => (await pget(y)).platforms.vinted.priceDue === 50), "switch off: Vinted still waits for you, even signed in");
+  jobsSeen.length = 0;
+  await pcall("POST", "/api/closet/settings", { auto: { vintedPrices: true } });
+  ok(await until(async () => { const i = await pget(y); return i.platforms.vinted.price === 50 && i.platforms.vinted.priceDue == null; }), "switched on: the price that was waiting is changed on Vinted by itself");
+  ok(jobsSeen.some((j) => j.mode === "reprice" && j.platform === "vinted" && j.price === 50 && j.background === true && /vinted\.com\/items\//.test(j.url)), "…by the helper, in a small window, on the Vinted listing");
+  jobsSeen.length = 0;
+  await pcall("PATCH", `/api/closet/items/${y}`, { price: 47 });
+  ok(await until(async () => { const i = await pget(y); return ["depop", "grailed", "vinted"].every((p) => i.platforms[p].price === 47 && i.platforms[p].priceDue == null); }), "a new price now reaches Depop, Grailed and Vinted by itself");
+  ok((await pget(y)).log.some((l) => /Price on Vinted is now \$47/.test(l.what)), "the history says so for Vinted too");
+  editSays["reprice:vinted"] = { state: "needs", code: "edit", msg: "Couldn't find the listing's Edit button." };
+  await pcall("PATCH", `/api/closet/items/${y}`, { price: 46 });
+  ok(await until(async () => { const v = (await pget(y)).platforms.vinted; return v.priceDue === 46 && /Couldn't change the price on Vinted/.test(v.msg); }), "Vinted's page changed: it's yours to finish, with the price to type");
+  delete editSays["reprice:vinted"];
+  await pcall("POST", "/api/closet/settings", { auto: { vintedPrices: false } });
+  await pcall("POST", `/api/closet/items/${y}/platform/vinted`, { state: "live", price: 46 });
+  fs.rmSync(vAcct);
 
   // ---- price cuts: asked once with one tap; by itself only if you choose; never under your lowest price
   const z = await mk("Cut me jacket", 50); // near what similar ones sold for ($45), so the cut is the plain 10%
@@ -878,7 +898,7 @@ closet.stop(); srv.close();
   jobsSeen.length = 0; sent.length = 0;
   await pcall("POST", `/api/closet/items/${w}/sold`, { where: "depop", price: 70 }); later(0.5); // the wait passes
   let ww = await pget(w);
-  ok(ww.platforms.grailed.state === "delist" && ww.platforms.grailed.downAt && /by itself/.test(ww.platforms.grailed.msg), "Grailed: comes down by itself soon");
+  ok(ww.platforms.grailed.state === "delist" && ww.platforms.grailed.downAt && /by itself/.test(ww.platforms.grailed.msg), `Grailed: comes down by itself soon (${JSON.stringify(ww.platforms.grailed)})`);
   ok(ww.platforms.vinted.state === "delist" && !ww.platforms.vinted.downAt, "Vinted: you take it down (its rules)");
   ok(await until(async () => (await pget(w)).platforms.grailed.state === "removed"), `after the wait: taken down (${JSON.stringify((await pget(w)).platforms.grailed)})`);
   ww = await pget(w);
@@ -1048,7 +1068,7 @@ closet.stop(); srv.close();
 
 // ------------------------------------------------------------------ the posting helper, against a stand-in sell page
 if (process.env.CLOSET_SKIP_BROWSER !== "1") {
-  let full = true; const shop = { price: 50, gone: false }, algoliaKey = "KEY2", algoliaAsked = [];
+  let full = true; const shop = { price: 50, gone: false }, vshop = { price: 45 }, algoliaKey = "KEY2", algoliaAsked = [];
   const FORM = () => `<!doctype html><title>Sell</title><form id="f" onsubmit="event.preventDefault(); location.href='/listings/4242'">
     <input type="file" id="ph" multiple style="display:none">
     <label for="t">Title</label><input id="t" name="title">
@@ -1076,6 +1096,10 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
     if (req.url === "/item/77/edit") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Edit</title><form onsubmit="event.preventDefault(); fetch('/item/77/price?p='+encodeURIComponent(document.getElementById('pr').value),{method:'POST'}).then(()=>location.href='/item/77')"><label for=pr>Price</label><input id=pr value="${shop.price}"><button type=submit>Save</button></form>`); }
     if (req.url.startsWith("/item/77/price")) { shop.price = Number(new URL(req.url, "http://x").searchParams.get("p")); res.writeHead(200); return res.end("ok"); }
     if (req.url === "/item/77/delete") { shop.gone = true; res.writeHead(200); return res.end("ok"); }
+    // a Vinted listing of yours: "Edit listing", then the form's Save
+    if (req.url === "/items/88-champion-hoodie") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Vinted</title><main><h1>Champion hoodie</h1><p>$${vshop.price}.00</p><a href="/items/88/edit">Edit listing</a></main>`); }
+    if (req.url === "/items/88/edit") { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Edit</title><form onsubmit="event.preventDefault(); fetch('/items/88/price?p='+encodeURIComponent(document.getElementById('vp').value),{method:'POST'}).then(()=>location.href='/items/88-champion-hoodie')"><label for=vp>Price</label><input id=vp value="${vshop.price}"><button type=submit>Save</button></form>`); }
+    if (req.url.startsWith("/items/88/price")) { vshop.price = Number(new URL(req.url, "http://x").searchParams.get("p")); res.writeHead(200); return res.end("ok"); }
     if (req.url === "/shop") { res.writeHead(200, { "content-type": "text/html" }); return res.end("<title>Shop</title><main>Your shop</main>"); }
     // Grailed's sold page, as far as the Closet cares: it asks Algolia with its public search key
     if (req.url.startsWith("/grailed-sold")) { res.writeHead(200, { "content-type": "text/html" }); return res.end(`<title>Sold</title><script>fetch('/1/indexes/*/queries?x-algolia-application-id=APP1&x-algolia-api-key=${algoliaKey}',{method:'POST',body:'{}'})</script>`); }
@@ -1128,6 +1152,10 @@ if (process.env.CLOSET_SKIP_BROWSER !== "1") {
   ok(dl.at(-1)?.state === "removed" && shop.gone, `delist: Delete, then the dialog's Delete (not the page's again), and the page is gone (${JSON.stringify(dl)})`);
   const dl2 = await runHelper("delist", shopJob);
   ok(dl2.at(-1)?.state === "removed" && /already/.test(dl2.at(-1).msg), "delist: already down is fine");
+  const vrp = await runHelper("reprice", { platform: "vinted", url: base + "/items/88-champion-hoodie", price: 38 });
+  ok(vrp.at(-1)?.state === "repriced" && vshop.price === 38, `reprice on Vinted: Edit listing, the new price, Save, and the listing shows it (${JSON.stringify(vrp)})`);
+  { const [from, to] = JSON.parse(fs.readFileSync(path.join(ROOT, "server", "selectors.json"), "utf8")).vinted.editUrl;
+    ok("https://www.vinted.com/items/7712345-champion-hoodie?referrer=catalog".replace(new RegExp(from), to) === "https://www.vinted.com/items/7712345/edit", "Vinted's edit page is found from the listing link when there's no Edit button"); }
   const rp2 = await runHelper("reprice", { url: base + "/shop", price: 40 });
   ok(rp2.at(-1)?.state === "needs" && rp2.at(-1).code === "edit", `reprice: no Edit button: it asks you (${JSON.stringify(rp2.at(-1))})`);
   { // Grailed's sold prices: the key read from the page, kept, and found again when it changes
